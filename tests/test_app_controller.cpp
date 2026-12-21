@@ -439,7 +439,7 @@ void TestAppController::oauthLoadsStoredTokenAndStartsPolling()
         return FakeGmailServer::Response{200, emptyPage()};
     };
 
-    QNetworkAccessManager oauthNetwork;
+    FixtureNetwork oauthNetwork(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     store->tokens.insert(QStringLiteral("acct-one"),
@@ -497,7 +497,7 @@ void TestAppController::oauthAddAccountSavesConfigAndToken()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager oauthNetwork;
+    FixtureNetwork oauthNetwork(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     auto manager =
@@ -595,7 +595,7 @@ void TestAppController::oauthUnauthorizedRefreshesToken()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager oauthNetwork;
+    FixtureNetwork oauthNetwork(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     store->tokens.insert(QStringLiteral("acct-one"),
@@ -656,7 +656,7 @@ void TestAppController::oauthInvalidGrantRequiresReauthorization()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager oauthNetwork;
+    FixtureNetwork oauthNetwork(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     store->tokens.insert(QStringLiteral("acct-one"),
@@ -723,7 +723,7 @@ void TestAppController::oauthAccountRemovalRevokesAndDeletesToken()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager oauthNetwork;
+    FixtureNetwork oauthNetwork(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     store->tokens.insert(QStringLiteral("acct-one"),

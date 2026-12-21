@@ -160,7 +160,7 @@ void TestOAuthManager::loadsCachedTokensAndReportsMissing()
 {
     FakeGmailServer server;
     QVERIFY(server.start());
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
 
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
@@ -223,7 +223,7 @@ void TestOAuthManager::addsAccountAfterProfileVerification()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     OAuthManager manager(std::move(storeOwner), &network);
@@ -311,7 +311,7 @@ void TestOAuthManager::duplicateEmailReusesExistingAccount()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     OAuthManager manager(std::move(storeOwner), &network);
@@ -356,7 +356,7 @@ void TestOAuthManager::reauthorizeRejectsDifferentAccount()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     OAuthManager manager(std::move(storeOwner), &network);
@@ -402,7 +402,7 @@ void TestOAuthManager::refreshPreservesRefreshAndInvalidGrantRequiresReauth()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     const QString accountId = QStringLiteral("account-one");
@@ -467,7 +467,7 @@ void TestOAuthManager::expiredLoadedTokenRefreshesBeforeFirstUse()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     const QString accountId = QStringLiteral("account-one");
@@ -533,7 +533,7 @@ void TestOAuthManager::removalRevokesAndDeletesToken()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     const QString accountId = QStringLiteral("account-one");
@@ -577,7 +577,7 @@ void TestOAuthManager::removalIgnoresInFlightRefresh()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     const QString accountId = QStringLiteral("account-one");
@@ -611,7 +611,7 @@ void TestOAuthManager::callbackStateMismatchDoesNotExchangeCode()
     FakeGmailServer server;
     QVERIFY(server.start());
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     OAuthManager manager(std::move(storeOwner), &network);
     QVERIFY(manager.setOAuthClientConfig(testClientConfig(server.apiBaseUrl().resolved(

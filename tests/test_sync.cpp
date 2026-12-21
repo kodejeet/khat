@@ -151,7 +151,7 @@ void TestSync::baselineThenNewMessageAndDedupe()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService service(&db, &network);
     service.setApiBaseUrl(server.apiBaseUrl());
 
@@ -256,7 +256,7 @@ void TestSync::categoryFilteringAndUpdatesToggle()
         return FakeGmailServer::Response{200, metadataBody(id, labels.value(id))};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService service(&db, &network);
     service.setApiBaseUrl(server.apiBaseUrl());
 
@@ -337,7 +337,7 @@ void TestSync::paginationAndMultipleAccounts()
             200, metadataBody(id, {QStringLiteral("INBOX")})};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService service(&db, &network);
     service.setApiBaseUrl(server.apiBaseUrl());
 
@@ -415,7 +415,7 @@ void TestSync::listErrorUpdatesStatus()
             401, QByteArrayLiteral("{\"error\":{\"code\":401}}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService service(&db, &network);
     service.setApiBaseUrl(server.apiBaseUrl());
     QSignalSpy finished(&service, &SyncService::syncFinished);
@@ -456,7 +456,7 @@ void TestSync::metadataNotFoundIsSkipped()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService service(&db, &network);
     service.setApiBaseUrl(server.apiBaseUrl());
     QSignalSpy finished(&service, &SyncService::syncFinished);
@@ -490,7 +490,7 @@ void TestSync::overlappingSyncRejected()
         return FakeGmailServer::Response{200, listBody({})};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService service(&db, &network);
     service.setApiBaseUrl(server.apiBaseUrl());
 
@@ -556,7 +556,7 @@ void TestSync::historyCursorDeliversNewMessagesWithoutFullListing()
                                          metadataBody(id, {QStringLiteral("INBOX")})};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService service(&db, &network);
     service.setApiBaseUrl(server.apiBaseUrl());
 
@@ -660,7 +660,7 @@ void TestSync::expiredHistoryCursorFallsBackToListing()
                                          metadataBody(id, {QStringLiteral("INBOX")})};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService service(&db, &network);
     service.setApiBaseUrl(server.apiBaseUrl());
 

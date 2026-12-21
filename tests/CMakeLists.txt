@@ -54,3 +54,7 @@ if(DBUS_RUN_SESSION)
 else()
     message(STATUS "dbus-run-session not found; skipping D-Bus tests")
 endif()
+
+# Kept separate from CTest: measurements are machine dependent.
+qt_add_executable(khat-benchmark benchmark.cpp)
+target_link_libraries(khat-benchmark PRIVATE khat_core)

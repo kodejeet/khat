@@ -383,7 +383,7 @@ void TestNotifications::dispatcherWithSyncService()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService sync(&db, &network);
     sync.setApiBaseUrl(server.apiBaseUrl());
 
