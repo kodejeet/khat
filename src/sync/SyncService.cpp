@@ -450,9 +450,8 @@ void SyncService::finishSync(Job *job)
     QString error;
     const bool completed = job->baseline
         ? m_state->commitStagedBaseline(id, now, job->newestHistoryId, &error)
-        : m_state->markSyncSuccess(id, now, &error);
-    if (!completed || (!job->baseline && job->newestHistoryId != job->historyStartId
-        && !m_state->setAccountHistoryId(id, job->newestHistoryId, &error))) {
+        : m_state->completeSync(id, now, job->newestHistoryId, &error);
+    if (!completed) {
         failJob(job, GmailErrorKind::Internal, error);
         return;
     }

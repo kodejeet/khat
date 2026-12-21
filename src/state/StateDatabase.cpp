@@ -76,7 +76,8 @@ bool StateDatabase::open(QString *error)
         }
     }
 
-    m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
+    if (!m_db.isValid())
+        m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
     m_db.setDatabaseName(m_path);
     if (!m_db.open()) {
         setError(error, QStringLiteral("Cannot open state database %1: %2")
@@ -85,18 +86,26 @@ bool StateDatabase::open(QString *error)
     }
 
     if (!exec(QStringLiteral("PRAGMA foreign_keys = ON"), error)
-        || !exec(QStringLiteral("PRAGMA busy_timeout = 5000"), error)
+        || !exec(QStringLiteral("PRAGMA busy_timeout = 100"), error)
         || !exec(QStringLiteral("PRAGMA journal_mode = WAL"), error)
-        || !exec(QStringLiteral("PRAGMA synchronous = FULL"), error)) {
+        || !exec(QStringLiteral("PRAGMA synchronous = FULL"), error)
+        || !exec(QStringLiteral("PRAGMA temp_store = FILE"), error)
+        || !exec(QStringLiteral("PRAGMA temp.cache_size = -256"), error)) {
+        m_db.close();
         return false;
     }
 
-    if (!checkSchemaVersion(error) || !createSchema(error)
-        || !exec(QStringLiteral("PRAGMA temp_store = FILE"), error)
-        || !exec(QStringLiteral("PRAGMA temp.cache_size = -256"), error)
+    // Including user_version in the same transaction makes interrupted
+    // migrations retryable. A failed open must never look initialized.
+    if (!m_db.transaction() || !checkSchemaVersion(error) || !createSchema(error)
         || !exec(QStringLiteral("CREATE TEMP TABLE candidates (account TEXT NOT NULL, "
                                 "id TEXT NOT NULL, UNIQUE(account,id))"), error)
-        || !exec(QStringLiteral("CREATE INDEX temp.by_account ON candidates(account)"), error)) {
+        || !exec(QStringLiteral("CREATE INDEX temp.by_account ON candidates(account)"), error)
+        || !m_db.commit()) {
+        if (error && error->isEmpty())
+            *error = m_db.lastError().text();
+        m_db.rollback();
+        m_db.close();
         return false;
     }
 
@@ -126,6 +135,7 @@ bool StateDatabase::checkSchemaVersion(QString *error)
                              .arg(kSchemaVersion));
         return false;
     }
+    query.finish();
     return migrateSchema(version, error);
 }
 
@@ -140,7 +150,7 @@ bool StateDatabase::migrateSchema(int version, QString *error)
                               "ALTER TABLE accounts ADD COLUMN history_id INTEGER"), error)) {
         return false;
     }
-    return exec(QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion), error);
+    return true;
 }
 
 bool StateDatabase::createSchema(QString *error)
@@ -193,7 +203,7 @@ bool StateDatabase::ensureAccount(const QString &accountId, const QString &email
     QSqlQuery query(m_db);
     query.prepare(QStringLiteral(
         "INSERT INTO accounts(account_id, email) VALUES(?, ?) "
-        "ON CONFLICT(account_id) DO UPDATE SET email = excluded.email"));
+        "ON CONFLICT(account_id) DO UPDATE SET email = excluded.email WHERE email <> excluded.email"));
     query.addBindValue(accountId);
     query.addBindValue(email);
     if (!query.exec()) {
@@ -298,16 +308,25 @@ bool StateDatabase::clearStaged(const QString &accountId, QString *error)
 bool StateDatabase::stageUnseen(const QString &accountId,
                                 const QList<MessageSummary> &page, QString *error)
 {
-    if (page.isEmpty())
-        return true;
-    QSqlQuery q(m_db);
-    q.prepare(QStringLiteral(
-        "INSERT OR IGNORE INTO temp.candidates(account,id) "
-        "SELECT :account, :id WHERE NOT EXISTS(SELECT 1 FROM seen_messages "
-        "WHERE account_id=:account AND message_id=:id)"));
-    q.bindValue(":account", accountId);
-    for (const auto &message : page) {
-        q.bindValue(":id", message.id);
+    // Keep each statement below SQLite's traditional 999-variable limit.
+    // One anti-join per chunk replaces a prepare and lookup per message.
+    for (qsizetype offset = 0; offset < page.size(); offset += 256) {
+        const int count = qMin<qsizetype>(256, page.size() - offset);
+        QSqlQuery q(m_db);
+        const auto values = QStringLiteral("(?)") + QStringLiteral(",(?)").repeated(count - 1);
+        if (!q.prepare(QStringLiteral(
+                "WITH incoming(id) AS (VALUES %1) "
+                "INSERT OR IGNORE INTO temp.candidates(account,id) "
+                "SELECT ?,incoming.id FROM incoming WHERE NOT EXISTS("
+                "SELECT 1 FROM seen_messages WHERE account_id=? AND message_id=incoming.id)")
+                .arg(values))) {
+            setError(error, q.lastError().text());
+            return false;
+        }
+        for (int i = 0; i < count; ++i)
+            q.addBindValue(page.at(offset + i).id);
+        q.addBindValue(accountId);
+        q.addBindValue(accountId);
         if (!q.exec()) {
             setError(error, q.lastError().text());
             return false;
@@ -427,6 +446,7 @@ bool StateDatabase::applyBaseline(const QString &accountId,
     if (!m_db.commit()) {
         setError(error, QStringLiteral("Cannot commit baseline: %1")
                              .arg(m_db.lastError().text()));
+        m_db.rollback();
         return false;
     }
     return true;
@@ -447,6 +467,7 @@ bool StateDatabase::recordMessages(const QString &accountId,
         return false;
     }
 
+    QList<MessageSummary> committed;
     QSqlQuery query(m_db);
     query.prepare(QStringLiteral(
         "INSERT OR IGNORE INTO seen_messages"
@@ -469,7 +490,7 @@ bool StateDatabase::recordMessages(const QString &accountId,
             return false;
         }
         if (query.numRowsAffected() == 1 && inserted) {
-            inserted->append(message);
+            committed.append(message);
         }
         query.finish();
     }
@@ -477,8 +498,11 @@ bool StateDatabase::recordMessages(const QString &accountId,
     if (!m_db.commit()) {
         setError(error, QStringLiteral("Cannot commit messages: %1")
                              .arg(m_db.lastError().text()));
+        m_db.rollback();
         return false;
     }
+    if (inserted)
+        inserted->append(committed);
     return true;
 }
 
@@ -522,6 +546,23 @@ bool StateDatabase::markSyncSuccess(const QString &accountId, qint64 syncEpoch,
         return false;
     }
     return true;
+}
+
+bool StateDatabase::completeSync(const QString &accountId, qint64 syncEpoch,
+                                 qint64 historyId, QString *error)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE accounts SET last_sync_epoch=?,last_attempt_epoch=?,"
+                             "history_id=?,last_error='' WHERE account_id=?"));
+    q.addBindValue(syncEpoch);
+    q.addBindValue(syncEpoch);
+    q.addBindValue(historyId);
+    q.addBindValue(accountId);
+    if (q.exec() && q.numRowsAffected() == 1)
+        return true;
+    setError(error, QStringLiteral("Could not commit sync status and history cursor: %1")
+                        .arg(q.lastError().text()));
+    return false;
 }
 
 bool StateDatabase::markSyncError(const QString &accountId, qint64 attemptEpoch,
@@ -624,7 +665,7 @@ bool StateDatabase::markNotified(const QString &accountId, const QString &messag
         "UPDATE seen_messages SET notified = 1 WHERE account_id = ? AND message_id = ?"));
     query.addBindValue(accountId);
     query.addBindValue(messageId);
-    if (!query.exec()) {
+    if (!query.exec() || query.numRowsAffected() != 1) {
         setError(error, QStringLiteral("Cannot mark notification delivered: %1")
                              .arg(query.lastError().text()));
         return false;
