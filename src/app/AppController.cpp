@@ -338,6 +338,7 @@ void AppController::requestReauthorizeAccount(const QString &accountId)
 
 void AppController::handleAccountRemoval(const QString &accountId)
 {
+    m_dispatcher->forgetAccount(accountId);
     if (m_oauthManager) {
         m_oauthManager->setAccounts(m_config.config().accounts);
         m_oauthManager->removeAccountToken(accountId);

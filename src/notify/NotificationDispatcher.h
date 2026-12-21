@@ -4,6 +4,9 @@
 #include "model/MessageSummary.h"
 
 #include <QObject>
+#include <QHash>
+#include <QSet>
+#include "notify/NotificationContent.h"
 
 class NotificationService;
 class StateDatabase;
@@ -19,7 +22,8 @@ public:
     NotificationDispatcher(SyncService *sync, NotificationService *service,
                            StateDatabase *state, QObject *parent = nullptr);
 
-    void setConfig(const NotificationConfig &config) { m_config = config; }
+    void setConfig(const NotificationConfig &config);
+    void forgetAccount(const QString &accountId);
     NotificationConfig config() const { return m_config; }
 
     // Public for deterministic tests; normally invoked by SyncService.
@@ -35,6 +39,16 @@ private slots:
                            const QList<MessageSummary> &messages);
 
 private:
+    struct Pending {
+        QString account;
+        NotificationContent content;
+        int attempts = 0;
+    };
+    void send(quint64 receipt);
+    void resolve(quint64 receipt, bool accepted, bool retryable);
+    QHash<quint64, Pending> m_pending;
+    QSet<QPair<QString, QString>> m_inFlight;
+    quint64 m_serial = 0;
     void fail(const QString &accountId, const QString &messageId, const QString &error);
 
     SyncService *m_sync;

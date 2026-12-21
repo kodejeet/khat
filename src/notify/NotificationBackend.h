@@ -17,10 +17,12 @@ public:
     }
     ~NotificationBackend() override = default;
 
-    // Returns true when the notification was accepted for asynchronous delivery.
+    // Asynchronous implementations must resolve every accepted receipt.
+    virtual bool asynchronous() const { return false; }
     virtual bool notify(const NotificationContent &content, QString *error = nullptr) = 0;
 
 signals:
+    void resolved(quint64 receipt, bool accepted, bool retryable);
     void activated(const QString &url);
     void failed(const QString &error);
 };

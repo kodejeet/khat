@@ -13,6 +13,7 @@ struct NotificationContent
     QString summary;
     QString body;
     QString actionLabel;
+    quint64 receipt = 0; // Local correlation only. Never sent to D-Bus.
     int urgency = 1; // Freedesktop urgency: 0 low, 1 normal, 2 critical.
 };
 

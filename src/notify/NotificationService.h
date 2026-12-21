@@ -24,6 +24,7 @@ public:
     bool notify(const NotificationContent &content, QString *error = nullptr);
 
 signals:
+    void resolved(quint64 receipt, bool accepted, bool retryable);
     void notificationFailed(const QString &error);
     void urlOpenFailed(const QUrl &url);
 

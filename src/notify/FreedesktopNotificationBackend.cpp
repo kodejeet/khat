@@ -1,6 +1,7 @@
 #include "notify/FreedesktopNotificationBackend.h"
 
 #include <QDBusMessage>
+#include <QDBusServiceWatcher>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QStringList>
@@ -34,6 +35,15 @@ void FreedesktopNotificationBackend::connectToServer()
         return;
     }
 
+    auto *owners = new QDBusServiceWatcher(m_serviceName, m_connection,
+        QDBusServiceWatcher::WatchForOwnerChange, this);
+    connect(owners, &QDBusServiceWatcher::serviceOwnerChanged, this,
+            [this](const QString &, const QString &oldOwner, const QString &) {
+                if (!oldOwner.isEmpty()) {
+                    ++m_generation;
+                    m_urls.clear();
+                }
+            });
     m_connection.connect(m_serviceName, m_objectPath, QString::fromLatin1(kInterface),
                          QStringLiteral("ActionInvoked"), this,
                          SLOT(handleActionInvoked(uint, QString)));
@@ -86,17 +96,32 @@ bool FreedesktopNotificationBackend::notify(const NotificationContent &content,
     auto *watcher =
         new QDBusPendingCallWatcher(m_connection.asyncCall(message, kCallTimeoutMs), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this,
-            [this, watcher, url] {
+            [this, watcher, url, receipt = content.receipt, generation = m_generation] {
                 QDBusPendingReply<uint> reply(*watcher);
                 watcher->deleteLater();
+                if (generation != m_generation) {
+                    emit resolved(receipt, false, false);
+                    return;
+                }
                 if (reply.isError()) {
+                    // A timeout could mean the desktop already displayed it.
+                    const auto type = reply.error().type();
+                    emit resolved(receipt, false, type == QDBusError::ServiceUnknown
+                                  || type == QDBusError::NoServer
+                                  || type == QDBusError::Disconnected);
                     emit failed(QStringLiteral("Notification server rejected the message: %1")
                                     .arg(reply.error().message()));
                     return;
                 }
 
                 const uint id = reply.value();
+                if (!id) {
+                    emit resolved(receipt, false, false);
+                    emit failed(QStringLiteral("Notification server returned an invalid ID."));
+                    return;
+                }
                 m_urls.insert(id, url);
+                emit resolved(receipt, true, false);
                 emit notificationSent(id);
             });
 
