@@ -185,7 +185,26 @@ void OAuthManager::setBrowserOpener(std::function<bool(const QUrl &)> opener)
 
 void OAuthManager::setAccounts(const QList<AccountConfig> &accounts)
 {
+    QSet<QString> enabledBefore;
+    for (const auto &a : std::as_const(m_accounts))
+        if (a.enabled)
+            enabledBefore.insert(a.id);
     m_accounts = accounts;
+    for (const auto &id : m_refreshTimers.keys()) {
+        const auto *a = findAccountById(id);
+        if (!a || !a->enabled)
+            stopProactiveRefresh(id);
+    }
+    for (const auto &a : accounts) {
+        if (!a.enabled || enabledBefore.contains(a.id))
+            continue;
+        if (m_tokens.contains(a.id)) {
+            scheduleProactiveRefresh(a.id);
+        } else if (m_initialLoadFinished && m_store && !m_loadingTokens.contains(a.id)) {
+            m_loadingTokens.insert(a.id);
+            m_store->load(a.id);
+        }
+    }
 }
 
 void OAuthManager::loadTokens()
@@ -195,7 +214,8 @@ void OAuthManager::loadTokens()
     m_initialLoadPending.clear();
 
     for (const AccountConfig &account : std::as_const(m_accounts)) {
-        m_initialLoadPending.insert(account.id);
+        if (account.enabled)
+            m_initialLoadPending.insert(account.id);
     }
 
     if (!m_store) {
@@ -204,7 +224,7 @@ void OAuthManager::loadTokens()
     }
 
     for (const AccountConfig &account : std::as_const(m_accounts)) {
-        if (m_loadingTokens.contains(account.id)) {
+        if (!account.enabled || m_loadingTokens.contains(account.id)) {
             continue;
         }
         m_loadingTokens.insert(account.id);
@@ -497,6 +517,12 @@ void OAuthManager::handleProfileReady(const QString &emailAddress, qint64 histor
         return;
     }
 
+    if (m_refreshingAccounts.contains(m_flow->accountId) || m_saving.contains(m_flow->accountId)
+        || m_removalDeletePending.contains(m_flow->accountId)) {
+        failAuthorization(QStringLiteral("Account update in progress. Please try again."));
+        return;
+    }
+    m_saving.insert(m_flow->accountId);
     m_flow->email = email;
     m_flow->phase = FlowPhase::SavingToken;
     m_store->save(m_flow->accountId, m_flow->token);
@@ -611,6 +637,11 @@ void OAuthManager::handleTokenLoaded(const QString &accountId, bool found,
 
 void OAuthManager::handleTokenSaved(const QString &accountId, const QString &error)
 {
+    m_saving.remove(accountId);
+    if (m_removeAfterSave.remove(accountId)) {
+        m_store->remove(accountId);
+        return;
+    }
     const bool authorizationSave = m_flow && m_flow->phase == FlowPhase::SavingToken
         && m_flow->accountId == accountId;
     if (!error.isEmpty()) {
@@ -659,11 +690,11 @@ void OAuthManager::handleTokenRemoved(const QString &accountId, const QString &e
 
 void OAuthManager::scheduleProactiveRefresh(const QString &accountId, int retryDelayMs)
 {
+    const auto *account = findAccountById(accountId);
+    if (!account || !account->enabled)
+        return;
     QTimer *timer = m_refreshTimers.value(accountId, nullptr);
     if (!timer) {
-        if (!findAccountById(accountId)) {
-            return;
-        }
         timer = new QTimer(this);
         timer->setSingleShot(true);
         const QString target = accountId;
@@ -693,9 +724,10 @@ void OAuthManager::scheduleProactiveRefresh(const QString &accountId, int retryD
 
     qint64 delayMs = token.expiresAt.toMSecsSinceEpoch()
         - QDateTime::currentMSecsSinceEpoch() - kRefreshAheadMs;
-    if (delayMs <= 0) {
-        delayMs = retryDelayMs > 0 ? retryDelayMs : 0;
-    }
+    if (retryDelayMs > 0)
+        delayMs = retryDelayMs;
+    else if (delayMs <= 0 && !token.isAccessTokenExpired())
+        delayMs = qMax<qint64>(1000, QDateTime::currentDateTimeUtc().msecsTo(token.expiresAt) / 2);
     static const qint64 kMaxTimerMs = qint64(INT_MAX);
     timer->start(static_cast<int>(qBound<qint64>(0, delayMs, kMaxTimerMs)));
 }
@@ -711,7 +743,11 @@ void OAuthManager::stopProactiveRefresh(const QString &accountId)
 
 bool OAuthManager::refreshAccessToken(const QString &accountId)
 {
-    if (m_refreshingAccounts.contains(accountId)) {
+    const auto *account = findAccountById(accountId);
+    if (!account || !account->enabled || m_refreshingAccounts.contains(accountId))
+        return false;
+    if (m_saving.contains(accountId) || (m_flow && m_flow->accountId == accountId)) {
+        scheduleProactiveRefresh(accountId, kRefreshCooldownMs);
         return false;
     }
     const auto it = m_tokens.constFind(accountId);
@@ -724,6 +760,7 @@ bool OAuthManager::refreshAccessToken(const QString &accountId)
 
     QString configError;
     if (!ensureOAuthClientConfig(&configError)) {
+        scheduleProactiveRefresh(accountId, kRefreshCooldownMs);
         emit tokenRefreshFailed(accountId, configError);
         return false;
     }
@@ -733,6 +770,8 @@ bool OAuthManager::refreshAccessToken(const QString &accountId)
     context.kind = RequestKind::Refresh;
     context.accountId = accountId;
     m_requests.insert(requestId, context);
+    if (auto *timer = m_refreshTimers.value(accountId))
+        timer->stop();
     m_refreshingAccounts.insert(accountId);
     m_tokenClient->refreshAccessToken(requestId, it->refreshToken);
     return true;
@@ -766,6 +805,7 @@ void OAuthManager::refreshFinished(const QString &accountId, const OAuthToken &t
     emit tokenCacheChanged();
     scheduleProactiveRefresh(accountId);
     if (m_store) {
+        m_saving.insert(accountId);
         m_store->save(accountId, updated);
     }
     emit tokenRefreshed(accountId);
@@ -781,7 +821,7 @@ void OAuthManager::refreshFailed(const QString &accountId, const OAuthError &err
     // Retry the transparent refresh with a growing cooldown so a flaky network
     // cannot hammer the endpoint, and so the scheduler keeps the account usable
     // through its normal 401 fallback in the meantime.
-    int delay = m_refreshRetryDelayMs.value(accountId, kRefreshCooldownMs) * 2;
+    int delay = m_refreshRetryDelayMs.value(accountId, kRefreshCooldownMs / 2) * 2;
     delay = qBound(kRefreshCooldownMs, delay, kRefreshCooldownCapMs);
     m_refreshRetryDelayMs.insert(accountId, delay);
     scheduleProactiveRefresh(accountId, delay);
@@ -891,7 +931,10 @@ void OAuthManager::deleteStoredToken(const QString &accountId,
     }
     m_removalDeletePending.insert(accountId);
     m_removalWarnings.insert(accountId, warning);
-    m_store->remove(accountId);
+    if (m_saving.contains(accountId))
+        m_removeAfterSave.insert(accountId);
+    else
+        m_store->remove(accountId);
 }
 
 void OAuthManager::finishTokenRemoval(const QString &accountId, QString warning)

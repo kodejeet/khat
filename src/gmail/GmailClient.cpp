@@ -115,6 +115,7 @@ QNetworkRequest GmailClient::makeRequest(const QUrl &url) const
 QNetworkReply *GmailClient::get(const QUrl &url)
 {
     auto *reply = m_network->get(makeRequest(url));
+    m_reply = reply;
     // Leave successful JSON intact. Abort oversized replies instead of
     // silently parsing a prefix or buffering an unlimited response.
     reply->setReadBufferSize(kMaxPageBytes + 1);
@@ -125,6 +126,17 @@ QNetworkReply *GmailClient::get(const QUrl &url)
             reply->abort();
     });
     return reply;
+}
+
+void GmailClient::cancel()
+{
+    if (auto *reply = m_reply.data()) {
+        reply->disconnect(this);
+        if (!reply->isFinished())
+            reply->abort();
+        reply->deleteLater();
+        m_reply.clear();
+    }
 }
 
 void GmailClient::listMessages(const QString &query, int maxResults,

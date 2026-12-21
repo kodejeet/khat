@@ -14,6 +14,7 @@
 #include <QDebug>
 #include <QGuiApplication>
 
+#include <algorithm>
 #include <utility>
 
 namespace {
@@ -27,7 +28,7 @@ bool sameAccountRequests(const QList<SyncAccountRequest> &left,
         const SyncAccountRequest &a = left.at(i);
         const SyncAccountRequest &b = right.at(i);
         if (a.accountId != b.accountId || a.email != b.email
-            || a.accessToken != b.accessToken || a.includeUpdates != b.includeUpdates) {
+            || a.includeUpdates != b.includeUpdates) {
             return false;
         }
     }
@@ -44,7 +45,7 @@ AppController::AppController(
     , m_options(std::move(options))
     , m_config(m_options.paths.configFile)
     , m_state(m_options.paths.stateFile)
-    , m_sync(&m_state, &m_network)
+    , m_sync(&m_state, m_options.syncNetwork ? m_options.syncNetwork.get() : &m_network)
     , m_oauthManager(std::move(oauthManager))
     , m_tokenProvider(std::move(tokenProvider))
     , m_scheduler(&m_sync)
@@ -208,11 +209,6 @@ void AppController::setupOAuth()
         m_oauthInitialLoadPending = false;
         applyConfiguration(m_config.config());
         logAccountState();
-        if (m_checkAfterInitialLoad) {
-            m_checkAfterInitialLoad = false;
-            QString ignored;
-            checkNow(&ignored);
-        }
     });
     connect(manager, &OAuthManager::tokenCacheChanged, this, [this] {
         if (m_initialized && !m_oauthInitialLoadPending) {
@@ -246,6 +242,10 @@ void AppController::setupOAuth()
     connect(manager, &OAuthManager::authorizationRequired, this,
             &AppController::handleAuthorizationRequired);
     connect(manager, &OAuthManager::tokenRefreshed, this, [this](const QString &accountId) {
+        if (m_refreshPending.remove(accountId) && !m_suspended && m_scheduler.isRunning()) {
+            m_retriedUnauthorized.insert(accountId);
+            checkNow();
+        }
         const QString label = emailForAccount(accountId);
         qInfo().noquote() << "Google authorization refreshed for"
                           << (label.isEmpty() ? accountId : label) << ".";
@@ -338,7 +338,10 @@ void AppController::requestReauthorizeAccount(const QString &accountId)
 
 void AppController::handleAccountRemoval(const QString &accountId)
 {
+    m_refreshPending.remove(accountId);
+    m_retriedUnauthorized.remove(accountId);
     m_dispatcher->forgetAccount(accountId);
+    m_sync.cancelAccount(accountId);
     if (m_oauthManager) {
         m_oauthManager->setAccounts(m_config.config().accounts);
         m_oauthManager->removeAccountToken(accountId);
@@ -351,6 +354,8 @@ void AppController::handleAuthorizationFinished(const QString &accountId,
                                                 bool newAccount)
 {
     Q_UNUSED(newAccount)
+    m_refreshPending.remove(accountId);
+    m_retriedUnauthorized.remove(accountId);
 
     AppConfig config = m_config.config();
     int existing = -1;
@@ -438,6 +443,10 @@ void AppController::handleAuthorizationRequired(const QString &accountId,
 
 void AppController::handleSyncFinished(const SyncResult &result)
 {
+    if (result.success) {
+        m_retriedUnauthorized.remove(result.accountId);
+        m_refreshPending.remove(result.accountId);
+    }
     if (result.success && m_accountMessageIsError) {
         // A previous failure explanation (for example a rejected refresh) is
         // stale as soon as an account synchronizes again; the per-account
@@ -447,6 +456,11 @@ void AppController::handleSyncFinished(const SyncResult &result)
     if (!m_oauthManager || result.errorKind != GmailErrorKind::Unauthorized) {
         return;
     }
+    // Permit one immediate retry. If the replacement is also rejected,
+    // wait for the scheduler's backoff before attempting another refresh.
+    if (m_retriedUnauthorized.remove(result.accountId))
+        return;
+    m_refreshPending.insert(result.accountId);
     const QString label = emailForAccount(result.accountId);
     qInfo().noquote() << "Gmail rejected the access token for"
                       << (label.isEmpty() ? result.accountId : label)
@@ -513,8 +527,17 @@ void AppController::applyConfiguration(const AppConfig &config)
     }
 
     const bool accountsChanged = !sameAccountRequests(m_accountRequests, requests);
+    const auto previous = m_accountRequests;
     m_scheduler.setAccounts(requests);
     m_accountRequests = requests;
+    for (const auto &old : previous) {
+        const bool active = std::any_of(requests.cbegin(), requests.cend(),
+            [&](const auto &item) { return item.accountId == old.accountId; });
+        if (!active) {
+            m_dispatcher->forgetAccount(old.accountId);
+            m_sync.cancelAccount(old.accountId);
+        }
+    }
     m_accountsAwaitingAuthorization = missingTokens;
 
     if (requests.isEmpty()) {
@@ -567,6 +590,8 @@ void AppController::resume()
     }
     if (!m_scheduler.isRunning()) {
         m_scheduler.start();
+    } else if (m_scheduler.isCheckRunning()) {
+        m_checkAfterCurrent = true;
     }
     qInfo().noquote() << "Session resumed; polling resumed.";
 }
@@ -590,7 +615,7 @@ bool AppController::checkNow(QString *message)
     if (m_oauthInitialLoadPending) {
         // Tokens load asynchronously from Secret Service; do not refuse the
         // request, run it as soon as the load completes.
-        m_checkAfterInitialLoad = true;
+        // applyConfiguration starts the first check after loading.
         setMessage(QStringLiteral("Gmail check will run as soon as the saved "
                                   "authorizations finish loading."));
         return true;
@@ -601,7 +626,8 @@ bool AppController::checkNow(QString *message)
         return false;
     }
     if (m_scheduler.isCheckRunning()) {
-        setMessage(QStringLiteral("A Gmail check is already running."));
+        m_checkAfterCurrent = true;
+        setMessage(QStringLiteral("A Gmail check is queued after the current one."));
         return true;
     }
     if (!m_connectivity.isOnline()) {

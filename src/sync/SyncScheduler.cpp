@@ -21,6 +21,10 @@ SyncScheduler::SyncScheduler(SyncService *sync, QObject *parent)
     m_timer.setSingleShot(true);
     connect(&m_timer, &QTimer::timeout, this, &SyncScheduler::runCheck);
     if (m_sync) {
+        connect(m_sync, &SyncService::syncCancelled, this, [this](const QString &id) {
+            if (m_pendingAccounts.remove(id) && m_pendingAccounts.isEmpty())
+                finishCheck();
+        });
         connect(m_sync, &SyncService::syncFinished, this,
                 &SyncScheduler::handleSyncFinished);
     }
@@ -31,6 +35,8 @@ bool SyncScheduler::setIntervalMinutes(int minutes)
     if (minutes < kMinIntervalMinutes || minutes > kMaxIntervalMinutes) {
         return false;
     }
+    if (m_intervalMinutes == minutes)
+        return true;
     m_intervalMinutes = minutes;
     if (m_active && !m_checkRunning && m_timer.isActive()) {
         scheduleNext(static_cast<qint64>(m_intervalMinutes) * kMinuteMs);
@@ -128,6 +134,7 @@ void SyncScheduler::handleOnlineChanged(bool online)
     }
 
     if (m_checkRunning) {
+        m_offlineDeferred = true;
         return;
     }
     m_offlineDeferred = false;
@@ -236,7 +243,11 @@ void SyncScheduler::finishCheck()
         }
     }
 
-    emit checkFinished(m_lastResults);
+    const bool reconnect = m_offlineDeferred && m_connectivity && m_connectivity->isOnline();
+    const auto results = m_lastResults;
+    emit checkFinished(results);
+    if (reconnect && m_offlineDeferred)
+        checkNow();
 }
 
 void SyncScheduler::deferForOffline()

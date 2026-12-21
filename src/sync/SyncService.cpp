@@ -101,6 +101,17 @@ void SyncService::setApiBaseUrl(const QUrl &baseUrl)
     m_apiBaseUrl = baseUrl;
 }
 
+void SyncService::cancelAccount(const QString &accountId)
+{
+    if (auto *job = m_jobs.take(accountId)) {
+        job->client->disconnect(this);
+        job->client->cancel();
+        job->client->deleteLater();
+        delete job;
+        emit syncCancelled(accountId);
+    }
+}
+
 bool SyncService::isSyncing(const QString &accountId) const
 {
     return m_jobs.contains(accountId);

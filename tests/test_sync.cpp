@@ -20,6 +20,7 @@ class TestSync : public QObject
 
 private slots:
     void largeHistoryAndMalformedPages();
+    void cancelBeforeReply();
     void baselineThenNewMessageAndDedupe();
     void categoryFilteringAndUpdatesToggle();
     void paginationAndMultipleAccounts();
@@ -695,6 +696,28 @@ void TestSync::expiredHistoryCursorFallsBackToListing()
     QVERIFY2(db.accountState(QStringLiteral("acct"), &state, &error), qPrintable(error));
     QCOMPARE(state.historyId, 700);
     QVERIFY(state.baselineDone);
+}
+
+void TestSync::cancelBeforeReply()
+{
+    QTemporaryDir dir;
+    StateDatabase db(dir.filePath("state.db"));
+    QVERIFY(db.open());
+    FakeGmailServer server;
+    QVERIFY(server.start());
+    FixtureNetwork network(server);
+    SyncService service(&db, &network);
+    service.setApiBaseUrl(server.apiBaseUrl());
+    QSignalSpy finished(&service, &SyncService::syncFinished);
+    QSignalSpy cancelled(&service, &SyncService::syncCancelled);
+    QVERIFY(service.syncAccount({"acct", "user@example.com", "fake"}));
+    service.cancelAccount("acct");
+    QVERIFY(db.deleteAccount("acct"));
+    QCoreApplication::processEvents();
+    QCOMPARE(service.activeSyncs(), 0);
+    QCOMPARE(cancelled.size(), 1);
+    QCOMPARE(finished.size(), 0);
+    QVERIFY(db.accountStates().isEmpty());
 }
 
 void TestSync::largeHistoryAndMalformedPages()

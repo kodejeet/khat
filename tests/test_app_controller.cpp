@@ -164,12 +164,13 @@ QByteArray emptyPage()
     return QByteArrayLiteral("{\"messages\":[]}");
 }
 
-AppControllerOptions controllerOptions(const AppPaths &paths, const FakeGmailServer &server)
+AppControllerOptions controllerOptions(const AppPaths &paths, FakeGmailServer &server)
 {
     AppControllerOptions options;
     options.paths = paths;
     options.gmailApiBaseUrl = server.apiBaseUrl();
     options.subscribeToSleep = false;
+    options.syncNetwork = std::make_shared<FixtureNetwork>(server);
     return options;
 }
 } // namespace
@@ -243,6 +244,17 @@ void TestAppController::initializesIdleWithoutTokensAndStartsAfterTokenAppears()
                                                        &error),
              qPrintable(error));
     QVERIFY(state.baselineDone);
+    const auto scheduled = controller.scheduler()->nextCheckEpoch();
+    tokens->tokens.insert("acct-one", "rotated");
+    controller.reloadAccounts();
+    QVERIFY(!controller.scheduler()->isCheckRunning());
+    QCOMPARE(controller.scheduler()->nextCheckEpoch(), scheduled);
+    QCOMPARE(controller.scheduler()->accounts().first().accessToken, "rotated");
+    QVERIFY(controller.checkNow());
+    QVERIFY(controller.checkNow());
+    QVERIFY(controller.checkNow());
+    QTRY_COMPARE(finished.count(), 3);
+    QCOMPARE(server.syncRequestCount(), 3);
     controller.shutdown();
 }
 

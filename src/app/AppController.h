@@ -28,6 +28,7 @@ struct AppControllerOptions
     QUrl gmailApiBaseUrl =
         QUrl(QStringLiteral("https://gmail.googleapis.com/gmail/v1"));
     bool subscribeToSleep = true;
+    std::shared_ptr<QNetworkAccessManager> syncNetwork; // Optional test transport.
 };
 
 // Owns the long-lived background application stack. The settings window is
@@ -119,7 +120,8 @@ private:
     bool m_initialized = false;
     bool m_suspended = false;
     bool m_checkAfterCurrent = false;
-    bool m_checkAfterInitialLoad = false;
+    QSet<QString> m_refreshPending;
+    QSet<QString> m_retriedUnauthorized;
     bool m_oauthConnected = false;
     bool m_oauthInitialLoadPending = false;
 };

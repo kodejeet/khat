@@ -49,11 +49,13 @@ public:
     // Starts an asynchronous sync. Returns false if the same account is already
     // syncing, the database is unavailable, or the request is incomplete.
     bool syncAccount(const SyncAccountRequest &request, QString *error = nullptr);
+    void cancelAccount(const QString &accountId);
     bool isSyncing(const QString &accountId) const;
     int activeSyncs() const { return m_jobs.size(); }
 
 signals:
     void newMessages(const QString &accountId, const QList<MessageSummary> &messages);
+    void syncCancelled(const QString &accountId);
     void syncFinished(const SyncResult &result);
 
 private:

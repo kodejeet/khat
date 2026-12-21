@@ -4,6 +4,7 @@
 #include "model/MessageSummary.h"
 
 #include <QList>
+#include <QPointer>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -53,6 +54,7 @@ public:
     // connected Gmail address and historyId. Uses the same access token and
     // network manager.
     void fetchProfile();
+    void cancel();
 
 signals:
     void historyPageReady(const GmailHistoryPage &page);
@@ -71,6 +73,7 @@ private:
     void handleProfileReply(QNetworkReply *reply);
     GmailError errorFromReply(QNetworkReply *reply, const QByteArray &body) const;
 
+    QPointer<QNetworkReply> m_reply;
     QNetworkAccessManager *m_network;
     QString m_accessToken;
     QUrl m_apiBaseUrl;
