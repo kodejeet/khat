@@ -161,9 +161,7 @@ public:
     BodyHandler bodyHandler;
     QList<Request> requests;
 
-    // Requests aimed at Gmail data endpoints. After every successful check the
-    // sync flow additionally performs one users/me/profile read to learn a
-    // fresh historyId cursor; poll assertions normally exclude that read.
+    // Exclude the profile anchor that precedes a listing.
     QList<Request> syncRequests() const
     {
         QList<Request> result;

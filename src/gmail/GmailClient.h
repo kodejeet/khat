@@ -62,6 +62,7 @@ signals:
     void requestFailed(const GmailError &error);
 
 private:
+    QNetworkReply *get(const QUrl &url);
     QNetworkRequest makeRequest(const QUrl &url) const;
     QUrl endpoint(const QString &suffix) const;
     void handleHistoryReply(QNetworkReply *reply);

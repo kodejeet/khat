@@ -60,8 +60,7 @@ struct SyncService::Job
     // baselines and the fallback when a history cursor aged out.
     Stage stage = Stage::Listing;
     bool baseline = false;
-    // Set once the job used users.history.list at least once.
-    bool usedHistory = false;
+    qint64 startedAt = 0;
     qint64 lastSyncEpoch = 0;
     // Cursor this sync started from; the stored cursor is only advanced to
     // strictly newer values.
@@ -73,7 +72,6 @@ struct SyncService::Job
     QSet<QString> listedIds;
     QList<MessageSummary> candidates;
     QList<MessageSummary> fetchedMessages;
-    SyncResult pendingResult;
     int metadataIndex = 0;
     int pagesFetched = 0;
 };
@@ -163,6 +161,7 @@ bool SyncService::syncAccount(const SyncAccountRequest &request, QString *error)
     job->request = request;
     job->baseline = !state.baselineDone;
     job->lastSyncEpoch = state.lastSyncEpoch;
+    job->startedAt = now;
     // Incremental history is only attempted for completed baselines that have
     // a stored cursor; everything else falls back to the listing flow.
     job->historyStartId = job->baseline ? 0 : state.historyId;
@@ -188,9 +187,13 @@ bool SyncService::syncAccount(const SyncAccountRequest &request, QString *error)
                 } else if (job->stage == Job::Stage::History) {
                     handleHistoryError(job, requestError);
                 } else if (job->stage == Job::Stage::AwaitingProfile) {
-                    // The listing itself already succeeded; only the optional
-                    // cursor capture was lost, so report the real result.
-                    completeJob(job, job->pendingResult);
+                    // A missing profile still permits an overlapping listing.
+                    // Respect throttling and credentials failures immediately.
+                    if (requestError.kind == GmailErrorKind::NotFound
+                        || requestError.kind == GmailErrorKind::InvalidResponse)
+                        requestNextListPage(job);
+                    else
+                        handleListError(job, requestError);
                 } else {
                     handleListError(job, requestError);
                 }
@@ -200,7 +203,7 @@ bool SyncService::syncAccount(const SyncAccountRequest &request, QString *error)
     if (job->stage == Job::Stage::History) {
         requestNextHistoryPage(job);
     } else {
-        requestNextListPage(job);
+        startListing(job);
     }
     return true;
 }
@@ -212,7 +215,6 @@ void SyncService::requestNextHistoryPage(Job *job)
         return;
     }
 
-    job->usedHistory = true;
     job->stage = Job::Stage::History;
     job->client->listHistory(job->historyStartId, 500, job->pageToken);
 }
@@ -225,9 +227,12 @@ void SyncService::handleHistoryPage(Job *job, const GmailHistoryPage &page)
     }
 
     job->pagesFetched++;
-    if (page.historyId > job->newestHistoryId) {
-        job->newestHistoryId = page.historyId;
+    if (page.historyId < job->historyStartId) {
+        failJob(job, GmailErrorKind::InvalidResponse, QStringLiteral("Gmail cursor regressed."));
+        return;
     }
+    // Only the last page can authorize advancing the stored cursor.
+    job->newestHistoryId = page.historyId;
     for (const MessageSummary &message : page.added) {
         if (!job->listedIds.contains(message.id)) {
             job->listedIds.insert(message.id);
@@ -248,63 +253,22 @@ void SyncService::handleHistoryPage(Job *job, const GmailHistoryPage &page)
         return;
     }
 
-    // The change feed is consumed. From here on the flow matches the listing
-    // stage: skip messages the database already knows and fetch metadata for
-    // the rest. No `after:` overlap is needed; history already covers it.
-    for (const MessageSummary &message : job->listedMessages) {
-        bool seen = false;
-        QString databaseError;
-        if (!m_state->hasSeenMessage(job->request.accountId, message.id, &seen,
-                                     &databaseError)) {
-            failJob(job, GmailErrorKind::Internal, databaseError);
-            return;
-        }
-        if (!seen) {
-            job->candidates.append(message);
-        }
-    }
-
-    if (job->candidates.isEmpty()) {
-        const qint64 now = QDateTime::currentSecsSinceEpoch();
-        QString databaseError;
-        if (!m_state->markSyncSuccess(job->request.accountId, now, &databaseError)) {
-            failJob(job, GmailErrorKind::Internal, databaseError);
-            return;
-        }
-
-        SyncResult result;
-        result.accountId = job->request.accountId;
-        result.success = true;
-        result.pagesFetched = job->pagesFetched;
-
-        QString cursorError;
-        if (job->newestHistoryId > job->historyStartId
-            && !m_state->setAccountHistoryId(job->request.accountId, job->newestHistoryId,
-                                             &cursorError)) {
-            failJob(job, GmailErrorKind::Internal, cursorError);
-            return;
-        }
-        completeJob(job, result);
-        return;
-    }
-
-    beginMetadataPhase(job);
+    continueAfterListing(job);
 }
 
 void SyncService::handleHistoryError(Job *job, const GmailError &error)
 {
     if (error.kind == GmailErrorKind::NotFound) {
-        // Google only retains history ids for a limited time (roughly a week
-        // of unreached inbox changes). Restart from a full listing and pick up
-        // a fresh cursor afterwards.
-        job->usedHistory = false;
+        // An expired cursor can fail on a later page. Discard the partial feed.
+        job->listedIds.clear();
+        job->listedMessages.clear();
+        job->pagesFetched = 0;
         job->historyStartId = 0;
         job->newestHistoryId = 0;
         // Listing pagination starts from its own token space.
         job->pageToken.clear();
         job->seenPageTokens.clear();
-        job->stage = Job::Stage::Listing;
-        requestNextListPage(job);
+        startListing(job);
         return;
     }
     failJob(job, error.kind, error.message, error.retryAfterSeconds);
@@ -317,6 +281,7 @@ void SyncService::requestNextListPage(Job *job)
         return;
     }
 
+    job->stage = Job::Stage::Listing;
     QDate afterDate;
     if (!job->baseline && job->lastSyncEpoch > 0) {
         afterDate = QDateTime::fromSecsSinceEpoch(job->lastSyncEpoch - kOverlapSeconds).date();
@@ -356,65 +321,35 @@ void SyncService::handleListPage(Job *job, const GmailListPage &page)
     continueAfterListing(job);
 }
 
-// A completed listing either baselines the account or selects unseen
-// candidates for the metadata phase. Both endings wait for a profile read so
-// later checks can continue incrementally from a fresh historyId.
-void SyncService::continueAfterListing(Job *job)
+void SyncService::startListing(Job *job)
 {
-    if (job->baseline) {
-        const qint64 now = QDateTime::currentSecsSinceEpoch();
-        QString databaseError;
-        if (!m_state->applyBaseline(job->request.accountId, job->listedMessages, now,
-                                    &databaseError)) {
-            failJob(job, GmailErrorKind::Internal, databaseError);
-            return;
-        }
-        SyncResult result;
-        result.accountId = job->request.accountId;
-        result.success = true;
-        result.baseline = true;
-        result.pagesFetched = job->pagesFetched;
-        captureHistoryCursor(job, result);
-        return;
-    }
-
-    // Only fetch metadata for messages that have not been recorded yet.
-    for (const MessageSummary &message : job->listedMessages) {
-        bool seen = false;
-        QString databaseError;
-        if (!m_state->hasSeenMessage(job->request.accountId, message.id, &seen,
-                                     &databaseError)) {
-            failJob(job, GmailErrorKind::Internal, databaseError);
-            return;
-        }
-        if (!seen) {
-            job->candidates.append(message);
-        }
-    }
-
-    if (job->candidates.isEmpty()) {
-        const qint64 now = QDateTime::currentSecsSinceEpoch();
-        QString databaseError;
-        if (!m_state->markSyncSuccess(job->request.accountId, now, &databaseError)) {
-            failJob(job, GmailErrorKind::Internal, databaseError);
-            return;
-        }
-        SyncResult result;
-        result.accountId = job->request.accountId;
-        result.success = true;
-        result.pagesFetched = job->pagesFetched;
-        captureHistoryCursor(job, result);
-        return;
-    }
-
-    beginMetadataPhase(job);
-}
-
-void SyncService::captureHistoryCursor(Job *job, const SyncResult &result)
-{
-    job->pendingResult = result;
+    // Anchor BEFORE page one. Arrivals during pagination will still appear
+    // in the next history delta, even if the listing did not include them.
     job->stage = Job::Stage::AwaitingProfile;
     job->client->fetchProfile();
+}
+
+void SyncService::handleProfileReady(Job *job, const QString &, qint64 historyId)
+{
+    job->newestHistoryId = qMax<qint64>(0, historyId);
+    requestNextListPage(job);
+}
+
+void SyncService::continueAfterListing(Job *job)
+{
+    if (!job->baseline) {
+        for (const MessageSummary &message : std::as_const(job->listedMessages)) {
+            bool seen = false;
+            QString error;
+            if (!m_state->hasSeenMessage(job->request.accountId, message.id, &seen, &error)) {
+                failJob(job, GmailErrorKind::Internal, error);
+                return;
+            }
+            if (!seen)
+                job->candidates.append(message);
+        }
+    }
+    beginMetadataPhase(job);
 }
 
 void SyncService::handleListError(Job *job, const GmailError &error)
@@ -450,6 +385,10 @@ void SyncService::handleMetadata(Job *job, const MessageSummary &message)
         return;
     }
 
+    if (message.id != job->candidates.at(job->metadataIndex).id) {
+        failJob(job, GmailErrorKind::InvalidResponse, QStringLiteral("Unexpected Gmail message ID."));
+        return;
+    }
     // The Gmail list query already filters, but re-check labels from the fetched
     // message so a concurrently archived/categorized message cannot notify.
     const QString filterReason = labelFilterError(message, job->request.includeUpdates);
@@ -474,65 +413,35 @@ void SyncService::handleMetadataError(Job *job, const GmailError &error)
 
 void SyncService::finalizeMetadata(Job *job)
 {
-    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const auto id = job->request.accountId;
+    const auto now = job->startedAt;
     QList<MessageSummary> inserted;
-    QString databaseError;
-    if (!m_state->recordMessages(job->request.accountId, job->fetchedMessages, now,
-                                 &inserted, &databaseError)) {
-        failJob(job, GmailErrorKind::Internal, databaseError);
+    QString error;
+    if (!job->fetchedMessages.isEmpty()
+        && !m_state->recordMessages(id, job->fetchedMessages, now, &inserted, &error)) {
+        failJob(job, GmailErrorKind::Internal, error);
         return;
     }
-    if (!m_state->markSyncSuccess(job->request.accountId, now, &databaseError)) {
-        failJob(job, GmailErrorKind::Internal, databaseError);
+    if (!inserted.isEmpty()) {
+        emit newMessages(id, inserted);
+        if (m_jobs.value(id) != job)
+            return;
+    }
+    const bool completed = job->baseline
+        ? m_state->applyBaseline(id, job->listedMessages, now, &error)
+        : m_state->markSyncSuccess(id, now, &error);
+    if (!completed || (job->newestHistoryId != job->historyStartId
+        && !m_state->setAccountHistoryId(id, job->newestHistoryId, &error))) {
+        failJob(job, GmailErrorKind::Internal, error);
         return;
     }
-
     SyncResult result;
-    result.accountId = job->request.accountId;
+    result.accountId = id;
     result.success = true;
-    result.baseline = false;
+    result.baseline = job->baseline;
     result.newMessageCount = inserted.size();
     result.pagesFetched = job->pagesFetched;
-
-    if (!inserted.isEmpty()) {
-        emit newMessages(job->request.accountId, inserted);
-    }
-
-    // Incremental history jobs already know their new cursor; a fallback
-    // listing needs the profile read first.
-    QString cursorError;
-    if (job->usedHistory) {
-        if (job->newestHistoryId > job->historyStartId
-            && !m_state->setAccountHistoryId(job->request.accountId, job->newestHistoryId,
-                                             &cursorError)) {
-            failJob(job, GmailErrorKind::Internal, cursorError);
-            return;
-        }
-        completeJob(job, result);
-        return;
-    }
-    captureHistoryCursor(job, result);
-}
-
-void SyncService::handleProfileReady(Job *job, const QString &email, qint64 historyId)
-{
-    Q_UNUSED(email)
-    if (!m_jobs.contains(job->request.accountId)
-        || m_jobs.value(job->request.accountId) != job) {
-        return;
-    }
-
-    if (historyId > job->historyStartId) {
-        QString databaseError;
-        if (!m_state->setAccountHistoryId(job->request.accountId, historyId,
-                                          &databaseError)) {
-            // The listing already succeeded; losing the cursor only makes the
-            // next check fall back to a full listing again.
-            completeJob(job, job->pendingResult);
-            return;
-        }
-    }
-    completeJob(job, job->pendingResult);
+    completeJob(job, result);
 }
 
 void SyncService::failJob(Job *job, GmailErrorKind kind, const QString &message,
@@ -560,7 +469,7 @@ void SyncService::failJob(Job *job, GmailErrorKind kind, const QString &message,
     completeJob(job, result);
 }
 
-void SyncService::completeJob(Job *job, const SyncResult &result)
+void SyncService::completeJob(Job *job, SyncResult result)
 {
     const QString accountId = job->request.accountId;
     if (!m_jobs.contains(accountId) || m_jobs.value(accountId) != job) {

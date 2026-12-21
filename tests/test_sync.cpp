@@ -19,6 +19,7 @@ class TestSync : public QObject
     Q_OBJECT
 
 private slots:
+    void largeHistoryAndMalformedPages();
     void baselineThenNewMessageAndDedupe();
     void categoryFilteringAndUpdatesToggle();
     void paginationAndMultipleAccounts();
@@ -684,7 +685,9 @@ void TestSync::expiredHistoryCursorFallsBackToListing()
 
     QCOMPARE(historyCalls, 1);
     QCOMPARE(listCalls, 1);
-    // history probe (404), listing, two metadata fetches, profile cursor read.
+    // Anchor before listing, never after delivery.
+    QVERIFY(server.requests.at(1).url.path().endsWith("/profile"));
+    QVERIFY(server.requests.at(2).url.path().endsWith("/messages"));
     QCOMPARE(server.requests.size(), 5);
     QCOMPARE(server.syncRequestCount(), 4);
 
@@ -692,6 +695,43 @@ void TestSync::expiredHistoryCursorFallsBackToListing()
     QVERIFY2(db.accountState(QStringLiteral("acct"), &state, &error), qPrintable(error));
     QCOMPARE(state.historyId, 700);
     QVERIFY(state.baselineDone);
+}
+
+void TestSync::largeHistoryAndMalformedPages()
+{
+    QTemporaryDir dir;
+    StateDatabase db(dir.filePath("state.db"));
+    QVERIFY(db.open());
+    seedBaseline(db, "acct", "user@example.com");
+    QVERIFY(db.setAccountHistoryId("acct", 500));
+    FakeGmailServer server;
+    QVERIFY(server.start());
+    FixtureNetwork network(server);
+    SyncService service(&db, &network);
+    service.setApiBaseUrl(server.apiBaseUrl());
+    QSignalSpy finished(&service, &SyncService::syncFinished);
+    QByteArray body;
+    server.handler = [&](const QUrl &, const QByteArray &) {
+        return FakeGmailServer::Response{200, body};
+    };
+    const SyncAccountRequest request{"acct", "user@example.com", "fake"};
+    body = QByteArray(70000, ' ') + historyBody({}, "501");
+    QVERIFY(service.syncAccount(request));
+    QVERIFY(finished.wait(5000));
+    QVERIFY(finished.takeFirst()[0].value<SyncResult>().success);
+    const QList<QByteArray> invalid{
+        R"({"historyId":"502","history":[{"messagesAdded":[{}]}]})",
+        R"({"historyId":"502","nextPageToken":7})",
+        historyBody({}, "503", "loop"), "{}"};
+    for (const auto &page : invalid) {
+        body = page;
+        QVERIFY(service.syncAccount(request));
+        QVERIFY(finished.wait(5000));
+        QVERIFY(!finished.takeFirst()[0].value<SyncResult>().success);
+        AccountState state;
+        QVERIFY(db.accountState("acct", &state));
+        QCOMPARE(state.historyId, 501);
+    }
 }
 
 QTEST_GUILESS_MAIN(TestSync)
