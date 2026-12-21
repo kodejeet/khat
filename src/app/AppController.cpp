@@ -657,9 +657,16 @@ bool AppController::showSettings()
         return false;
     }
 
-    if (!m_settingsWindow) {
+    // Closing a settings window releases its widgets and model. A pending
+    // deferred deletion must not invalidate a newly reopened window.
+    if (!m_settingsWindow || !m_settingsWindow->isVisible()) {
         m_settingsWindow = new SettingsWindow(&m_config, &m_state);
         m_settingsWindow->setAttribute(Qt::WA_QuitOnClose, false);
+        m_settingsWindow->setAttribute(Qt::WA_DeleteOnClose);
+        connect(m_settingsWindow, &QObject::destroyed, this, [this](QObject *window) {
+            if (m_settingsWindow == window)
+                m_settingsWindow = nullptr;
+        });
         m_settingsWindow->setScheduler(&m_scheduler);
         m_settingsWindow->setConnectivityMonitor(&m_connectivity);
 

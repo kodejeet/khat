@@ -75,6 +75,7 @@ private:
     void handleMetadata(Job *job, const MessageSummary &message);
     void handleMetadataError(Job *job, const GmailError &error);
     void finalizeMetadata(Job *job);
+    void finishSync(Job *job);
     void failJob(Job *job, GmailErrorKind kind, const QString &message,
                  int retryAfterSeconds = 0);
     void completeJob(Job *job, SyncResult result);

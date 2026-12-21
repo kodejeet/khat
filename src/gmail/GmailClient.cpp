@@ -154,8 +154,7 @@ void GmailClient::listMessages(const QString &query, int maxResults,
     urlQuery.addQueryItem(QStringLiteral("maxResults"),
                           QString::number(qBound(1, maxResults, 500)));
     urlQuery.addQueryItem(QStringLiteral("fields"),
-                          QStringLiteral("messages(id,threadId),nextPageToken,"
-                                         "resultSizeEstimate"));
+                          QStringLiteral("messages(id),nextPageToken"));
     if (!pageToken.isEmpty()) {
         urlQuery.addQueryItem(QStringLiteral("pageToken"), pageToken);
     }
@@ -183,7 +182,7 @@ void GmailClient::fetchMessage(const QString &messageId)
     urlQuery.addQueryItem(QStringLiteral("metadataHeaders"), QStringLiteral("From"));
     urlQuery.addQueryItem(QStringLiteral("metadataHeaders"), QStringLiteral("Subject"));
     urlQuery.addQueryItem(QStringLiteral("fields"),
-                          QStringLiteral("id,threadId,internalDate,labelIds,snippet,"
+                          QStringLiteral("id,internalDate,labelIds,snippet,"
                                          "payload/headers"));
     url.setQuery(urlQuery);
 
@@ -216,7 +215,7 @@ void GmailClient::listHistory(qint64 startHistoryId, int maxResults, const QStri
                           QString::number(qBound(1, maxResults, 500)));
     urlQuery.addQueryItem(
         QStringLiteral("fields"),
-        QStringLiteral("historyId,nextPageToken,history(messagesAdded(message(id,threadId)))"));
+        QStringLiteral("historyId,nextPageToken,history(messagesAdded(message(id)))"));
     if (!pageToken.isEmpty()) {
         urlQuery.addQueryItem(QStringLiteral("pageToken"), pageToken);
     }

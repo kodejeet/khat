@@ -91,7 +91,12 @@ bool StateDatabase::open(QString *error)
         return false;
     }
 
-    if (!checkSchemaVersion(error) || !createSchema(error)) {
+    if (!checkSchemaVersion(error) || !createSchema(error)
+        || !exec(QStringLiteral("PRAGMA temp_store = FILE"), error)
+        || !exec(QStringLiteral("PRAGMA temp.cache_size = -256"), error)
+        || !exec(QStringLiteral("CREATE TEMP TABLE candidates (account TEXT NOT NULL, "
+                                "id TEXT NOT NULL, UNIQUE(account,id))"), error)
+        || !exec(QStringLiteral("CREATE INDEX temp.by_account ON candidates(account)"), error)) {
         return false;
     }
 
@@ -274,6 +279,94 @@ bool StateDatabase::deleteAccount(const QString &accountId, QString *error)
     if (!query.exec()) {
         setError(error, QStringLiteral("Cannot remove account state: %1")
                              .arg(query.lastError().text()));
+        return false;
+    }
+    return true;
+}
+
+bool StateDatabase::clearStaged(const QString &accountId, QString *error)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("DELETE FROM temp.candidates WHERE account=?"));
+    q.addBindValue(accountId);
+    if (q.exec())
+        return true;
+    setError(error, q.lastError().text());
+    return false;
+}
+
+bool StateDatabase::stageUnseen(const QString &accountId,
+                                const QList<MessageSummary> &page, QString *error)
+{
+    if (page.isEmpty())
+        return true;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral(
+        "INSERT OR IGNORE INTO temp.candidates(account,id) "
+        "SELECT :account, :id WHERE NOT EXISTS(SELECT 1 FROM seen_messages "
+        "WHERE account_id=:account AND message_id=:id)"));
+    q.bindValue(":account", accountId);
+    for (const auto &message : page) {
+        q.bindValue(":id", message.id);
+        if (!q.exec()) {
+            setError(error, q.lastError().text());
+            return false;
+        }
+    }
+    return true;
+}
+
+bool StateDatabase::nextStaged(const QString &accountId, qint64 *position,
+                               QStringList *ids, QString *error)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT rowid,id FROM temp.candidates WHERE account=? "
+                             "AND rowid>? ORDER BY rowid LIMIT 32"));
+    q.addBindValue(accountId);
+    q.addBindValue(*position);
+    if (!q.exec()) {
+        setError(error, q.lastError().text());
+        return false;
+    }
+    ids->clear();
+    while (q.next()) {
+        *position = q.value(0).toLongLong();
+        ids->append(q.value(1).toString());
+    }
+    if (q.lastError().isValid()) {
+        setError(error, q.lastError().text());
+        return false;
+    }
+    return true;
+}
+
+bool StateDatabase::commitStagedBaseline(const QString &accountId, qint64 epoch,
+                                         qint64 historyId, QString *error)
+{
+    if (!m_db.transaction()) {
+        setError(error, m_db.lastError().text());
+        return false;
+    }
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral(
+        "INSERT OR IGNORE INTO seen_messages(account_id,message_id,internal_date,first_seen_epoch) "
+        "SELECT account,id,0,? FROM temp.candidates WHERE account=?"));
+    q.addBindValue(epoch);
+    q.addBindValue(accountId);
+    if (!q.exec()) {
+        setError(error, q.lastError().text());
+        m_db.rollback();
+        return false;
+    }
+    q.prepare(QStringLiteral("UPDATE accounts SET baseline_done=1,last_sync_epoch=?,"
+                             "last_attempt_epoch=?,history_id=?,last_error='' WHERE account_id=?"));
+    q.addBindValue(epoch);
+    q.addBindValue(epoch);
+    q.addBindValue(historyId);
+    q.addBindValue(accountId);
+    if (!q.exec() || q.numRowsAffected() != 1 || !m_db.commit()) {
+        setError(error, QStringLiteral("Could not commit the Gmail baseline."));
+        m_db.rollback();
         return false;
     }
     return true;

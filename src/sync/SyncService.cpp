@@ -27,7 +27,7 @@ QString labelFilterError(const MessageSummary &message, bool includeUpdates)
         }
     }
 
-    const QStringList excludedCategories = {
+    static const QStringList excludedCategories = {
         QStringLiteral("CATEGORY_PROMOTIONS"),
         QStringLiteral("CATEGORY_SOCIAL"),
         QStringLiteral("CATEGORY_FORUMS"),
@@ -68,9 +68,9 @@ struct SyncService::Job
     qint64 newestHistoryId = 0;
     QString pageToken;
     QSet<QString> seenPageTokens;
-    QList<MessageSummary> listedMessages;
-    QSet<QString> listedIds;
-    QList<MessageSummary> candidates;
+    QStringList candidates;
+    qint64 position = 0;
+    int added = 0;
     QList<MessageSummary> fetchedMessages;
     int metadataIndex = 0;
     int pagesFetched = 0;
@@ -104,6 +104,7 @@ void SyncService::setApiBaseUrl(const QUrl &baseUrl)
 void SyncService::cancelAccount(const QString &accountId)
 {
     if (auto *job = m_jobs.take(accountId)) {
+        m_state->clearStaged(accountId);
         job->client->disconnect(this);
         job->client->cancel();
         job->client->deleteLater();
@@ -161,7 +162,8 @@ bool SyncService::syncAccount(const SyncAccountRequest &request, QString *error)
     }
 
     const qint64 now = QDateTime::currentSecsSinceEpoch();
-    if (!m_state->markSyncAttempt(request.accountId, now, &databaseError)) {
+    if (!m_state->clearStaged(request.accountId, &databaseError)
+        || !m_state->markSyncAttempt(request.accountId, now, &databaseError)) {
         if (error) {
             *error = databaseError;
         }
@@ -244,11 +246,10 @@ void SyncService::handleHistoryPage(Job *job, const GmailHistoryPage &page)
     }
     // Only the last page can authorize advancing the stored cursor.
     job->newestHistoryId = page.historyId;
-    for (const MessageSummary &message : page.added) {
-        if (!job->listedIds.contains(message.id)) {
-            job->listedIds.insert(message.id);
-            job->listedMessages.append(message);
-        }
+    QString error;
+    if (!m_state->stageUnseen(job->request.accountId, page.added, &error)) {
+        failJob(job, GmailErrorKind::Internal, error);
+        return;
     }
 
     if (!page.nextPageToken.isEmpty()) {
@@ -271,8 +272,11 @@ void SyncService::handleHistoryError(Job *job, const GmailError &error)
 {
     if (error.kind == GmailErrorKind::NotFound) {
         // An expired cursor can fail on a later page. Discard the partial feed.
-        job->listedIds.clear();
-        job->listedMessages.clear();
+        QString databaseError;
+        if (!m_state->clearStaged(job->request.accountId, &databaseError)) {
+            failJob(job, GmailErrorKind::Internal, databaseError);
+            return;
+        }
         job->pagesFetched = 0;
         job->historyStartId = 0;
         job->newestHistoryId = 0;
@@ -309,11 +313,10 @@ void SyncService::handleListPage(Job *job, const GmailListPage &page)
     }
 
     job->pagesFetched++;
-    for (const MessageSummary &message : page.messages) {
-        if (!job->listedIds.contains(message.id)) {
-            job->listedIds.insert(message.id);
-            job->listedMessages.append(message);
-        }
+    QString error;
+    if (!m_state->stageUnseen(job->request.accountId, page.messages, &error)) {
+        failJob(job, GmailErrorKind::Internal, error);
+        return;
     }
 
     if (!page.nextPageToken.isEmpty()) {
@@ -348,17 +351,15 @@ void SyncService::handleProfileReady(Job *job, const QString &, qint64 historyId
 
 void SyncService::continueAfterListing(Job *job)
 {
-    if (!job->baseline) {
-        for (const MessageSummary &message : std::as_const(job->listedMessages)) {
-            bool seen = false;
-            QString error;
-            if (!m_state->hasSeenMessage(job->request.accountId, message.id, &seen, &error)) {
-                failJob(job, GmailErrorKind::Internal, error);
-                return;
-            }
-            if (!seen)
-                job->candidates.append(message);
-        }
+    QString error;
+    if (!job->baseline && !m_state->nextStaged(job->request.accountId, &job->position,
+                                              &job->candidates, &error)) {
+        failJob(job, GmailErrorKind::Internal, error);
+        return;
+    }
+    if (job->candidates.isEmpty()) {
+        finishSync(job);
+        return;
     }
     beginMetadataPhase(job);
 }
@@ -386,7 +387,7 @@ void SyncService::requestNextMetadata(Job *job)
         finalizeMetadata(job);
         return;
     }
-    job->client->fetchMessage(job->candidates.at(job->metadataIndex).id);
+    job->client->fetchMessage(job->candidates.at(job->metadataIndex));
 }
 
 void SyncService::handleMetadata(Job *job, const MessageSummary &message)
@@ -396,7 +397,7 @@ void SyncService::handleMetadata(Job *job, const MessageSummary &message)
         return;
     }
 
-    if (message.id != job->candidates.at(job->metadataIndex).id) {
+    if (message.id != job->candidates.at(job->metadataIndex)) {
         failJob(job, GmailErrorKind::InvalidResponse, QStringLiteral("Unexpected Gmail message ID."));
         return;
     }
@@ -433,15 +434,24 @@ void SyncService::finalizeMetadata(Job *job)
         failJob(job, GmailErrorKind::Internal, error);
         return;
     }
+    job->added += inserted.size();
     if (!inserted.isEmpty()) {
         emit newMessages(id, inserted);
         if (m_jobs.value(id) != job)
             return;
     }
+    continueAfterListing(job);
+}
+
+void SyncService::finishSync(Job *job)
+{
+    const auto id = job->request.accountId;
+    const auto now = job->startedAt;
+    QString error;
     const bool completed = job->baseline
-        ? m_state->applyBaseline(id, job->listedMessages, now, &error)
+        ? m_state->commitStagedBaseline(id, now, job->newestHistoryId, &error)
         : m_state->markSyncSuccess(id, now, &error);
-    if (!completed || (job->newestHistoryId != job->historyStartId
+    if (!completed || (!job->baseline && job->newestHistoryId != job->historyStartId
         && !m_state->setAccountHistoryId(id, job->newestHistoryId, &error))) {
         failJob(job, GmailErrorKind::Internal, error);
         return;
@@ -450,7 +460,7 @@ void SyncService::finalizeMetadata(Job *job)
     result.accountId = id;
     result.success = true;
     result.baseline = job->baseline;
-    result.newMessageCount = inserted.size();
+    result.newMessageCount = job->added;
     result.pagesFetched = job->pagesFetched;
     completeJob(job, result);
 }
@@ -486,6 +496,7 @@ void SyncService::completeJob(Job *job, SyncResult result)
     if (!m_jobs.contains(accountId) || m_jobs.value(accountId) != job) {
         return;
     }
+    m_state->clearStaged(accountId);
     m_jobs.remove(accountId);
     job->client->deleteLater();
     delete job;

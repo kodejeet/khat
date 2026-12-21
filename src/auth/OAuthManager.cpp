@@ -53,7 +53,7 @@ OAuthManager::OAuthManager(std::unique_ptr<OAuthTokenStore> tokenStore,
     , m_store(std::move(tokenStore))
     , m_network(network)
     , m_tokenClient(new OAuthTokenClient(network, this))
-    , m_loopback(new OAuthLoopbackServer(this))
+    , m_loopback(nullptr)
     , m_profileClient(nullptr)
     , m_gmailApiBaseUrl(QStringLiteral("https://gmail.googleapis.com/gmail/v1"))
     , m_clientConfig(defaultOAuthClientConfig())
@@ -75,13 +75,7 @@ OAuthManager::OAuthManager(std::unique_ptr<OAuthTokenStore> tokenStore,
             &OAuthManager::handleTokenRevoked);
     connect(m_tokenClient, &OAuthTokenClient::requestFailed, this,
             &OAuthManager::handleTokenRequestFailed);
-    connect(m_loopback, &OAuthLoopbackServer::callbackReceived, this,
-            &OAuthManager::handleLoopbackCallback);
-    connect(m_loopback, &OAuthLoopbackServer::failed, this, [this](const QString &error) {
-        if (m_flow) {
-            failAuthorization(error);
-        }
-    });
+
 }
 
 OAuthManager::~OAuthManager()
@@ -306,6 +300,16 @@ void OAuthManager::startAuthorization(const QString &reauthorizeAccountId)
     }
 
     QString serverError;
+    if (!m_loopback) {
+        m_loopback = new OAuthLoopbackServer(this);
+        connect(m_loopback, &OAuthLoopbackServer::callbackReceived, this,
+                &OAuthManager::handleLoopbackCallback);
+        connect(m_loopback, &OAuthLoopbackServer::failed, this, [this](const QString &error) {
+            if (m_flow) {
+                failAuthorization(error);
+            }
+        });
+    }
     if (!m_loopback->start(&serverError)) {
         emit authorizationFailed(serverError);
         return;

@@ -21,6 +21,7 @@ class TestSync : public QObject
 private slots:
     void largeHistoryAndMalformedPages();
     void cancelBeforeReply();
+    void metadataBatchesRecoverFromFailure();
     void baselineThenNewMessageAndDedupe();
     void categoryFilteringAndUpdatesToggle();
     void paginationAndMultipleAccounts();
@@ -696,6 +697,50 @@ void TestSync::expiredHistoryCursorFallsBackToListing()
     QVERIFY2(db.accountState(QStringLiteral("acct"), &state, &error), qPrintable(error));
     QCOMPARE(state.historyId, 700);
     QVERIFY(state.baselineDone);
+}
+
+void TestSync::metadataBatchesRecoverFromFailure()
+{
+    QTemporaryDir dir;
+    StateDatabase db(dir.filePath("state.db"));
+    QVERIFY(db.open());
+    seedBaseline(db, "acct", "user@example.com");
+    QVERIFY(db.setAccountHistoryId("acct", 5));
+    FakeGmailServer server;
+    QVERIFY(server.start());
+    QStringList ids;
+    for (int i = 0; i < 70; ++i)
+        ids << QString::number(i);
+    bool fail = true;
+    server.handler = [&](const QUrl &url, const QByteArray &) -> FakeGmailServer::Response {
+        if (url.path().endsWith("/history"))
+            return {200, historyBody(ids, "9")};
+        const auto id = url.path().section('/', -1);
+        if (id == "33" && fail)
+            return {500, "{}"};
+        return {200, metadataBody(id, {"INBOX"})};
+    };
+    FixtureNetwork network(server);
+    SyncService service(&db, &network);
+    service.setApiBaseUrl(server.apiBaseUrl());
+    QSignalSpy finished(&service, &SyncService::syncFinished);
+    QSignalSpy messages(&service, &SyncService::newMessages);
+    const SyncAccountRequest request{"acct", "user@example.com", "fake"};
+    QVERIFY(service.syncAccount(request));
+    QVERIFY(finished.wait(10000));
+    QVERIFY(!finished.takeFirst()[0].value<SyncResult>().success);
+    AccountState state;
+    QVERIFY(db.accountState("acct", &state));
+    QCOMPARE(state.historyId, 5);
+    QCOMPARE(db.countSeenMessages("acct"), 32);
+    fail = false;
+    QVERIFY(service.syncAccount(request));
+    QVERIFY(finished.wait(10000));
+    QCOMPARE(finished.takeFirst()[0].value<SyncResult>().newMessageCount, 38);
+    QCOMPARE(messages.size(), 3);
+    QCOMPARE(db.countSeenMessages("acct"), 70);
+    QVERIFY(db.accountState("acct", &state));
+    QCOMPARE(state.historyId, 9);
 }
 
 void TestSync::cancelBeforeReply()

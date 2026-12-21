@@ -387,8 +387,10 @@ void TestAppController::settingsWindowIsLazyAndStaysReopenable()
 
     window->close();
     QVERIFY(!window->isVisible());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!controller.settingsWindow());
     QVERIFY(controller.showSettings());
-    QCOMPARE(controller.settingsWindow(), window);
+    window = controller.settingsWindow();
     QVERIFY(window->isVisible());
 
     controller.shutdown();
