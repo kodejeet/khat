@@ -59,6 +59,17 @@ If `dbus-run-session` is unavailable, the three D-Bus test executables are not
 registered by CMake; all other tests still run. Install `dbus-daemon` first if
 you want the complete suite.
 
+### Release size and debugging
+
+Release builds prefer smaller code on GCC and Clang and enable link-time
+optimization when supported. Set `-DKHAT_OPTIMIZE_RELEASE=OFF` during
+configuration for a comparison build. Use `RelWithDebInfo` for debugging.
+
+`install.sh` strips the installed copies, leaving the build files intact.
+It uses up to four build jobs by default. Set `CMAKE_BUILD_PARALLEL_LEVEL=2`
+on memory-constrained machines. A manual `cmake --install build --strip`
+also strips the installed copies.
+
 ## 3. Install for the current user
 
 Alternatively, `install.sh` automates steps 1–3 (plus dependency checks, icon

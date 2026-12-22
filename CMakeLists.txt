@@ -127,6 +127,27 @@ target_link_libraries(khat PRIVATE
     Qt6::DBus
 )
 
+option(KHAT_OPTIMIZE_RELEASE "Optimize Release binaries for size and enable supported LTO" ON)
+if(KHAT_OPTIMIZE_RELEASE)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT KHAT_HAS_IPO OUTPUT KHAT_IPO_ERROR LANGUAGES CXX)
+    if(NOT KHAT_HAS_IPO)
+        message(STATUS "Release LTO unavailable: ${KHAT_IPO_ERROR}")
+    endif()
+    foreach(target IN ITEMS khat_core khat_ui khat khat-settings)
+        if(KHAT_HAS_IPO)
+            set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+        endif()
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(${target} PRIVATE
+                "$<$<CONFIG:Release>:-Os;-ffunction-sections;-fdata-sections>")
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                target_link_options(${target} PRIVATE "$<$<CONFIG:Release>:-Wl,--gc-sections>")
+            endif()
+        endif()
+    endforeach()
+endif()
+
 install(TARGETS khat khat-settings
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
