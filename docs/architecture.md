@@ -9,7 +9,7 @@ use, quota, troubleshooting) and [notifications-and-dnd.md](notifications-and-dn
                     ┌──────────────────────── GNOME session ────────────────────────┐
                     │                                                              │
   config.json ──▶   │  main.cpp ─▶ AppController ─┬─▶ SyncScheduler ─▶ SyncService  │
-  oauth-client.json │        │                    │            │            │      │
+  oauth-client.json?│        │                    │            │            │      │
                     │        ├─▶ OAuthManager ◀───┼────────────┘ (token)    │      │
                     │        │        │           │                        ▼      │
                     │        │        ▼           │                 GmailClient──┼──▶ Google (HTTPS)
@@ -64,7 +64,7 @@ the helper. Ctrl+Q and Ctrl+W do the same. Use `khat --exit` to stop the daemon.
 | Directory | Responsibility |
 | --- | --- |
 | `src/app` | Controller wiring, single-instance socket, suspend handling, signal handling |
-| `src/config` | `config.json` and `oauth-client.json` store/parsing, `AppPaths` |
+| `src/config` | `config.json`, optional `oauth-client.json` override, built-in OAuth client, `AppPaths` |
 | `src/auth` | OAuth (PKCE loopback), token client, Secret Service storage, proactive refresh |
 | `src/sync` | Scheduler (intervals/backoff), sync job state machine, exponential backoff |
 | `src/gmail` | Gmail API client: history/list/metadata/profile requests, error mapping, query building |
@@ -95,16 +95,23 @@ the helper. Ctrl+Q and Ctrl+W do the same. Use `khat --exit` to stop the daemon.
   `notifications {enabled, include_updates, show_preview,
   poll_interval_minutes}`. Written atomically by `ConfigStore` on every
   settings change ("Changes are saved automatically").
-- `~/.config/khat/oauth-client.json`: the
+- `~/.config/khat/oauth-client.json` *(optional)*: a local override for the
   Google OAuth *Desktop* client (fields of a downloaded `client_secret.json`
-  are accepted directly). Mode 0600, never committed;
-  `config/oauth-client.example.json` shows the shape.
+  are accepted directly). Mode `0600`, never committed;
+  `config/oauth-client.example.json` shows the shape. When the file is absent,
+  `OAuthManager` uses the built-in public Desktop client. If the file exists
+  but is invalid, khat fails closed with a configuration error instead of
+  silently falling back.
 
 ## OAuth subsystem
 
 `OAuthManager` (`src/auth`) coordinates authorization and token lifetime and
 supplies access tokens to the scheduler. The UI never receives them.
 
+- **Client selection**: `builtInOAuthClientConfig()` supplies the public
+  Desktop client for the khat app; `OAuthManager::loadOAuthClientConfig()`
+  reads `oauth-client.json` instead when it exists. Forks and self-hosters can
+  replace the client without rebuilding.
 - **Authorization**: fresh state + PKCE per attempt, a temporary loopback HTTP
   server (`src/auth/OAuthLoopbackServer.{h,cpp}`, ephemeral port) receives
   Google's redirect, `OAuthTokenClient` exchanges the code against

@@ -10,14 +10,27 @@ Gmail mail — instantly on demand, because checks read Google's history feed
 instead of waiting for the search index to catch up.</p>
 
 <p align="center">
+  <a href="https://kodejeet.github.io/khat/">Website</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#install">Installation</a> ·
-  <a href="#connect-your-gmail-account-one-time-api-setup">Connect your account</a> ·
+  <a href="#connect-your-gmail-account">Connect your account</a> ·
   <a href="#usage">Usage</a> ·
   <a href="#security-and-privacy">Security &amp; Privacy</a> ·
   <a href="#documentation">Documentation</a> ·
   <a href="#contributing">Contributing</a>
 </p>
+
+<p align="center">
+  <img src="site/assets/screenshots/khat-settings-accounts.png" alt="khat Settings window showing connected Gmail accounts" width="700">
+</p>
+
+<p align="center">
+  <img src="site/assets/screenshots/khat-settings-notifications.png" alt="khat settings Notifications tab" width="410">
+  &nbsp;
+  <img src="site/assets/screenshots/khat-settings-status.png" alt="khat settings Status tab" width="410">
+</p>
+
+<p align="center"><sub>Real khat Settings screenshots using demo accounts and data.</sub></p>
 
 <p align="center">
   <a href="https://github.com/kodejeet/khat/releases"><img src="https://img.shields.io/github/v/release/kodejeet/khat" alt="Release: v0.1.2"></a>
@@ -56,19 +69,21 @@ Details of the internals: [docs/architecture.md](docs/architecture.md).
 
 ## Install
 
-Per-user install, no root required — builds from source and starts the
-systemd user service:
+Per-user install, no root required — builds the latest stable release from
+source and starts the systemd user service:
 
 ```sh
-curl -fsSL https://github.com/kodejeet/khat/raw/main/install.sh | bash
+curl -fsSL https://kodejeet.github.io/khat/install | bash
 ```
+
+Public website and policies: <https://kodejeet.github.io/khat/>.
 
 <details>
 <summary>Requirements and alternatives</summary>
 
-- Ubuntu 24.10 or newer (Qt 6.5+). The script installs to `~/.local`
-  and needs `build-essential`, `cmake`, and `qt6-base-dev`; it points out the
-  package install if anything is missing.
+- Ubuntu 24.10 or newer (Qt 6.5+; tested on Ubuntu 26.04 LTS). The script
+  installs to `~/.local` and needs `build-essential`, `cmake`, and
+  `qt6-base-dev`; it points out the package install if anything is missing.
 - Git checkout alternative:
 
   ```sh
@@ -85,37 +100,35 @@ curl -fsSL https://github.com/kodejeet/khat/raw/main/install.sh | bash
 
   (your configured accounts survive a plain uninstall; add `--purge` to erase
   configuration and state as well)
+
+- Website and policies: <https://kodejeet.github.io/khat/> ·
+  [Privacy](https://kodejeet.github.io/khat/privacy.html) ·
+  [Terms](https://kodejeet.github.io/khat/terms.html) ·
+  [Support](https://kodejeet.github.io/khat/support.html)
 </details>
 
-## Connect your Gmail account (one-time API setup)
+## Connect your Gmail account
 
-khat talks to the Gmail API, so you need **one** credential of your own: an
-OAuth client from your Google Cloud project. Setting it up takes roughly five
-minutes:
+No Google Cloud project or OAuth client file is required: khat includes its own
+Google Desktop OAuth client.
 
-1. Open <https://console.cloud.google.com/> and create a project (free).
-2. Enable the **Gmail API**:
-   <https://console.cloud.google.com/apis/library/gmail.googleapis.com>
-3. Configure the OAuth consent screen (External is fine for private use) and
-   add your own account as a test user.
-4. Create credentials → **OAuth client ID → Desktop app**, download the JSON,
-   and save it as `~/.config/khat/oauth-client.json`:
+1. Start khat and open Settings:
 
    ```sh
-   mkdir -p ~/.config/khat
-   mv ~/Downloads/client_secret_....json ~/.config/khat/oauth-client.json
-   chmod 600 ~/.config/khat/oauth-client.json
+   ~/.local/bin/khat --settings
    ```
 
-5. Start khat and authorize: **Settings → Accounts → Add Account...**
+2. Choose **Accounts → Add Account...** and complete Google's consent screen in
+   your browser. khat requests read-only Gmail access with PKCE and stores the
+   refresh token in the GNOME Keyring.
 
-```sh
-~/.local/bin/khat --settings
-```
-
-While the Cloud project stays in **Testing** mode, Google expires the consent
-after **7 days** — reauthorize weekly or publish the app for production. More
-detail: [docs/google-oauth-setup.md](docs/google-oauth-setup.md).
+While Google's OAuth verification is pending, Google may show its “unverified
+app” warning, and Testing-mode projects can expire authorizations after seven
+days. Reauthorize from **Settings → Accounts → Reauthorize...** if needed. A
+custom Desktop client can still be supplied at
+`~/.config/khat/oauth-client.json` for forks or self-hosted projects; see
+[docs/google-oauth-setup.md](docs/google-oauth-setup.md) for the optional
+Google Cloud setup.
 
 ## Usage
 
@@ -137,8 +150,12 @@ and Ctrl+W leave the mail checker running. Use `khat --exit` to stop both.
   pipeline, storage schema, and the test strategy
 - [Install, run, and remove](docs/installation.md) — manual build, per-user
   install, systemd autostart, update, complete uninstall
-- [Google Cloud and OAuth setup](docs/google-oauth-setup.md) — Cloud project,
-  Gmail API, desktop OAuth client, consent screen, testing-mode limits
+- [Google Cloud and OAuth setup](docs/google-oauth-setup.md) — built-in
+  Desktop OAuth client, optional custom Cloud project, Gmail API, consent
+  screen, testing-mode limits
+- [OAuth verification and public distribution](docs/oauth-verification.md) —
+  restricted-scope verification requirements, CASA analysis, website status,
+  and remaining blockers
 - [Resource use, API cost, and troubleshooting](docs/operations.md) — request
   and quota estimates, memory/disk use, diagnostics, suspend/logout/DND notes
 - [Notifications and Do Not Disturb](docs/notifications-and-dnd.md) — delivery,
@@ -155,6 +172,9 @@ and Ctrl+W leave the mail checker running. Use `khat --exit` to stop both.
 - **Secrets in the keyring**: OAuth tokens live in the GNOME Keyring and are
   never written to files or logs; state files have owner-only permissions, and
   removing an account revokes the grant.
+- **Full policy**: see the [Privacy Policy](https://kodejeet.github.io/khat/privacy.html),
+  [Terms of Service](https://kodejeet.github.io/khat/terms.html), and
+  [Support](https://kodejeet.github.io/khat/support.html).
 
 ## Contributing
 

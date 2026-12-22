@@ -8,6 +8,7 @@
 
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QFileInfo>
 #include "app/OpenUrl.h"
 #include <QRegularExpression>
 #include <QTimer>
@@ -109,15 +110,20 @@ bool OAuthManager::setOAuthClientConfig(const OAuthClientConfig &config,
 
 bool OAuthManager::loadOAuthClientConfig(QString *error)
 {
-    if (m_clientPath.isEmpty()) {
-        const QString message =
-            QStringLiteral("No OAuth client configuration file path is available.");
-        m_clientConfigReady = false;
-        m_clientConfigError = message;
-        if (error) {
-            *error = message;
+    // A local file is an optional override for forks, self-hosted Google Cloud
+    // projects, and tests. Without one, use the built-in public Desktop client
+    // so normal users do not need to create a Google Cloud project (BYOK).
+    if (m_clientPath.isEmpty() || !QFileInfo::exists(m_clientPath)) {
+        QString localError;
+        if (!setOAuthClientConfig(builtInOAuthClientConfig(), &localError)) {
+            m_clientConfigReady = false;
+            m_clientConfigError = safeError(localError);
+            if (error) {
+                *error = m_clientConfigError;
+            }
+            return false;
         }
-        return false;
+        return true;
     }
 
     OAuthClientStore store(m_clientPath);
@@ -150,14 +156,7 @@ bool OAuthManager::ensureOAuthClientConfig(QString *error)
     if (m_clientConfigReady) {
         return true;
     }
-    const QString message = m_clientConfigError.isEmpty()
-        ? QStringLiteral("OAuth client configuration is not available. See "
-                         "config/oauth-client.example.json.")
-        : m_clientConfigError;
-    if (error) {
-        *error = message;
-    }
-    return false;
+    return loadOAuthClientConfig(error);
 }
 
 void OAuthManager::setGmailApiBaseUrl(const QUrl &url)

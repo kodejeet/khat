@@ -1,5 +1,6 @@
 #include "auth/OAuthManager.h"
 #include "auth/OAuthTokenStore.h"
+#include "config/OAuthClientStore.h"
 
 #include "support/FakeGmailServer.h"
 
@@ -8,8 +9,10 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QSignalSpy>
+#include <QFile>
 #include <QTimer>
 #include <QUrlQuery>
+#include <QTemporaryDir>
 #include <QtTest>
 
 #include <memory>
@@ -134,6 +137,9 @@ class TestOAuthManager : public QObject
 
 private slots:
     void accountIdIsStableAndSafe();
+    void missingLocalClientFallsBackToBuiltIn();
+    void localClientOverridesBuiltIn();
+    void malformedLocalClientDoesNotFallBack();
     void loadsCachedTokensAndReportsMissing();
     void addsAccountAfterProfileVerification();
     void pubsubOnlyOnExplicitReauthorization();
@@ -155,6 +161,84 @@ void TestOAuthManager::accountIdIsStableAndSafe()
     QVERIFY(id != OAuthManager::accountIdForEmail(QStringLiteral("other@example.com")));
     QCOMPARE(OAuthManager::normalizedEmail(QStringLiteral(" User@Example.com ")),
              QStringLiteral("user@example.com"));
+}
+
+void TestOAuthManager::missingLocalClientFallsBackToBuiltIn()
+{
+    FakeGmailServer server;
+    QVERIFY(server.start());
+    FixtureNetwork network(server);
+    auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
+    OAuthManager manager(std::move(storeOwner), &network);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    manager.setOAuthClientPath(dir.filePath(QStringLiteral("oauth-client.json")));
+
+    QString error;
+    QVERIFY2(manager.loadOAuthClientConfig(&error), qPrintable(error));
+    QVERIFY(error.isEmpty());
+
+    QUrl requested;
+    manager.setBrowserOpener([&](const QUrl &url) {
+        requested = url;
+        return true;
+    });
+    QVERIFY(manager.beginAddAccount());
+    QCOMPARE(QUrlQuery(requested).queryItemValue(QStringLiteral("client_id")),
+             builtInOAuthClientConfig().clientId);
+    manager.cancelAuthorization();
+    QVERIFY(!manager.isAuthorizing());
+}
+
+void TestOAuthManager::localClientOverridesBuiltIn()
+{
+    FakeGmailServer server;
+    QVERIFY(server.start());
+    FixtureNetwork network(server);
+    auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
+    OAuthManager manager(std::move(storeOwner), &network);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("oauth-client.json"));
+    OAuthClientStore store(path);
+    OAuthClientConfig custom = testClientConfig(QUrl(QStringLiteral("http://127.0.0.1:9/")));
+    custom.clientId = QStringLiteral("local-override.apps.googleusercontent.com");
+    QString error;
+    QVERIFY2(store.save(custom, &error), qPrintable(error));
+    manager.setOAuthClientPath(path);
+    QVERIFY2(manager.loadOAuthClientConfig(&error), qPrintable(error));
+
+    QUrl requested;
+    manager.setBrowserOpener([&](const QUrl &url) {
+        requested = url;
+        return true;
+    });
+    QVERIFY(manager.beginAddAccount());
+    QCOMPARE(QUrlQuery(requested).queryItemValue(QStringLiteral("client_id")),
+             custom.clientId);
+    manager.cancelAuthorization();
+    QVERIFY(!manager.isAuthorizing());
+}
+
+void TestOAuthManager::malformedLocalClientDoesNotFallBack()
+{
+    FakeGmailServer server;
+    QVERIFY(server.start());
+    FixtureNetwork network(server);
+    auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
+    OAuthManager manager(std::move(storeOwner), &network);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("oauth-client.json"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("{\"client_id\":\"REPLACE_ME\",\"client_secret\":\"\"}");
+    file.close();
+    manager.setOAuthClientPath(path);
+
+    QString error;
+    QVERIFY(!manager.loadOAuthClientConfig(&error));
+    QVERIFY(!error.isEmpty());
 }
 
 void TestOAuthManager::loadsCachedTokensAndReportsMissing()

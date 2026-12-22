@@ -18,10 +18,14 @@ synchronization, native notifications, settings window, background process,
 single-instance socket, and suspend/offline handling are implemented. Automated
 tests use local fakes and a private-bus Secret Service fake. On 2026-10-27,
 OAuth consent, token exchange, keyring storage, and live read-only Gmail
-synchronization were verified with a locally supplied Desktop client and
-explicit user consent. The application starts idle until you provide an OAuth
-client and authorize an account. The OAuth client file described below cannot
-authorize an account by itself.
+synchronization were verified with explicit user consent using the project's
+Desktop client values supplied through a local override file. Those same
+non-confidential Desktop client values are now built into khat as the default
+fallback; a normal installation needs no Google Cloud project or local OAuth
+client file at all. The application starts idle until you authorize an
+account. While Google's OAuth verification is incomplete, Google may show its
+unverified-app warning, and a Cloud project in Testing mode expires refresh
+tokens after seven days. See [OAuth verification and public distribution](oauth-verification.md).
 
 ## 1. Install build dependencies
 
@@ -78,8 +82,15 @@ cache refresh, and enabling the systemd user service):
 ```sh
 ./install.sh                       # default prefix: $HOME/.local
 ./install.sh --no-systemd          # skip the systemd user unit
-curl -fsSL https://github.com/kodejeet/khat/raw/main/install.sh | bash
+./install.sh --version=v0.1.2      # build a specific tag or branch from a checkout
+curl -fsSL https://kodejeet.github.io/khat/install | bash
 ```
+
+When run through `curl`, the installer downloads the latest published release
+source archive from GitHub, verifies it extracted a khat source tree, builds it
+for the current user, and cleans up its temporary directory. Use
+`KHAT_VERSION=v0.1.2` (or `--version=`) to select a specific tag or branch.
+The site and policies are at <https://kodejeet.github.io/khat/>.
 
 `uninstall.sh` removes the per-user installation again (see step 9).
 
@@ -113,9 +124,16 @@ shell after the first install. The systemd unit is installed but not enabled.
 The unit lives under `~/.local/share/systemd/user`, which is in systemd's user
 unit search path.
 
-## 4. Prepare the OAuth client file
+## 4. OAuth client (built-in by default)
 
-The application reads a local OAuth client file separate from account tokens:
+Normal installations do **not** need a Google Cloud project or an OAuth client
+file. khat includes its own public **Desktop app** OAuth client and uses it
+whenever `~/.config/khat/oauth-client.json` is absent. Google treats secrets
+for installed Desktop clients as non-confidential; the client identifies khat,
+and the user still has to approve access in the browser.
+
+A local override file is optional, intended for forks, self-hosters, or people
+who want to use their own Google Cloud project:
 
 ```sh
 install -d -m 700 "$HOME/.config/khat"
@@ -134,10 +152,14 @@ the scope exactly:
 https://www.googleapis.com/auth/gmail.readonly
 ```
 
-Never commit the filled-in file, access tokens, or refresh tokens. Desktop OAuth
-client secrets are not confidential in the same way as server secrets, but they
-are still kept in a mode-0600 file and must not be logged. See
-[Google Cloud and OAuth setup](google-oauth-setup.md) for the complete procedure.
+If the override file exists but is malformed or contains placeholders, khat
+fails with a configuration error and does **not** silently fall back to the
+built-in client. Fix or remove the file to continue. Never commit the filled-in
+file, access tokens, or refresh tokens. Desktop OAuth client secrets are not
+confidential in the same way as server secrets, but an override file is still
+kept at mode `0600` and must not be logged. See
+[Google Cloud and OAuth setup](google-oauth-setup.md) for the optional
+procedure.
 
 ## 5. Run
 
@@ -177,8 +199,8 @@ later check uses a 24-hour overlap plus message-ID deduplication.
 
 ## 6. Start automatically in the graphical session
 
-The installed service is disabled by default. Enable it after the OAuth client
-and account are configured:
+The installed service is disabled by default. Enable it after your account is
+configured:
 
 ```sh
 systemctl --user daemon-reload
@@ -229,7 +251,7 @@ All paths are per-user:
 | Purpose | Path |
 | --- | --- |
 | Application settings | `~/.config/khat/config.json` |
-| OAuth client | `~/.config/khat/oauth-client.json` |
+| OAuth client override (optional) | `~/.config/khat/oauth-client.json` |
 | SQLite state and dedupe | `~/.local/share/khat/state.db` |
 | OAuth tokens | Secret Service, not a file in these directories |
 | Runtime lock and socket | `$XDG_RUNTIME_DIR/khat/` |
@@ -268,10 +290,10 @@ systemctl --user daemon-reload
 systemctl --user start khat.service
 ```
 
-Application settings, OAuth configuration, OAuth tokens, and SQLite state are
-not removed by an upgrade. Back up the two configuration files and the state
-Back up the two configuration files and the state database if the account
-history matters.
+Application settings, the optional OAuth client override, OAuth tokens, and
+SQLite state are not removed by an upgrade. Back up `config.json`, any
+`oauth-client.json` override, and the state database if the account history
+matters.
 
 ## 9. Remove the application completely
 
@@ -309,8 +331,8 @@ rm -f "$HOME/.local/share/systemd/user/khat.service"
 rmdir --ignore-fail-on-non-empty "$HOME/.local/share/systemd/user" 2>/dev/null || true
 ```
 
-Remove application data, including the SQLite database, its WAL/SHM files, the
-OAuth client file, and any stale runtime socket:
+Remove application data, including the SQLite database, its WAL/SHM files, any
+optional OAuth client override, and any stale runtime socket:
 
 ```sh
 rm -rf "$HOME/.config/khat"
@@ -328,8 +350,8 @@ Finally, remove the Google grant and any remaining credential-manager items:
    copy was missed.
 2. If the app is already gone, open GNOME **Passwords and Keys** (Seahorse) and
    delete entries labelled for khat. Do not print token values to the terminal.
-3. Optionally delete the Google Cloud project or OAuth client if no other
-   application uses it. This does not affect local files.
+3. Optionally delete a custom Google Cloud project or overwritten OAuth client
+   if no other application uses it. This does not affect local files.
 
 The uninstall does not remove packages such as Qt or `libsecret`, because other
 applications may use them. It also does not remove the `~/.local` prefix.
@@ -345,6 +367,11 @@ never needs root.
 ## Related documentation
 
 - [Google Cloud and OAuth setup](google-oauth-setup.md)
+- [OAuth verification and public distribution](oauth-verification.md)
 - [Resource use, API cost, and troubleshooting](operations.md)
 - [Notifications and Do Not Disturb](notifications-and-dnd.md)
 - [Architecture and internals](architecture.md)
+- Website: <https://kodejeet.github.io/khat/> ·
+  [Privacy](https://kodejeet.github.io/khat/privacy.html) ·
+  [Terms](https://kodejeet.github.io/khat/terms.html) ·
+  [Support](https://kodejeet.github.io/khat/support.html)

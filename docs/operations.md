@@ -138,7 +138,7 @@ drive the daemon. Closing Settings releases the GUI process.
 | Data | Location | Approximate size |
 | --- | --- | --- |
 | App settings | `~/.config/khat/config.json` | Under 1 KiB |
-| OAuth client | `~/.config/khat/oauth-client.json` | Under 1 KiB |
+| OAuth client override (optional) | `~/.config/khat/oauth-client.json` | Under 1 KiB; absent unless overridden |
 | SQLite state | `~/.local/share/khat/state.db` | Grows with seen messages |
 | Tokens | Secret Service / GNOME Keyring | One small item per account |
 
@@ -190,14 +190,18 @@ verbose network logging in a bug report without reviewing it first.
 
 ### The app starts but never checks Gmail
 
-If no account is authorized, this is expected: the app starts idle. Verify
-`~/.config/khat/oauth-client.json` exists, has valid non-placeholder
-values, mode `0600`, and the exact `gmail.readonly` scope. Also confirm at least
-one account is present, enabled, and authorized. The refresh token must be
-available from Secret Service, so keep the login keyring unlocked while the app
-runs. The startup log distinguishes "no accounts", "accounts not authorized",
-and "no enabled accounts are authorized". See
-[Google Cloud and OAuth setup](google-oauth-setup.md).
+If no account is authorized, this is expected: the app starts idle. Confirm at
+least one account is present, enabled, and authorized. The refresh token must
+be available from Secret Service, so keep the login keyring unlocked while the
+app runs. The startup log distinguishes "no accounts", "accounts not
+authorized", and "no enabled accounts are authorized".
+
+A local OAuth client file is not required: khat uses its built-in public
+Desktop client by default. If you created an optional override at
+`~/.config/khat/oauth-client.json`, verify that it has valid non-placeholder
+values, mode `0600`, and the exact `gmail.readonly` scope. A malformed override
+causes a configuration error instead of silently falling back; fix or remove
+it. See [Google Cloud and OAuth setup](google-oauth-setup.md).
 
 ### `--check-now` reports no authorized accounts
 
@@ -230,8 +234,10 @@ notifications.
 The refresh token is expired, revoked, or invalid. Common causes: Testing-mode
 seven-day expiry, access removed at
 <https://myaccount.google.com/permissions>, a deleted or rotated OAuth client,
-or an account policy change. Use **Reauthorize**. If the OAuth client itself was
-deleted, create a new Desktop client and update `oauth-client.json`.
+or an account policy change. Use **Reauthorize**. If a custom OAuth client was
+deleted or rotated, update or remove `oauth-client.json`; removing it returns
+to the built-in public Desktop client. If the built-in client itself is
+unavailable, update khat to a release that contains the current client.
 
 ### Secret Service or login keyring unavailable
 
@@ -248,8 +254,10 @@ tokens are loaded again. Do not disable the keyring or copy tokens into
 
 The OAuth client is probably a **Web application** client rather than a
 **Desktop app** client, or the redirect URI sent in the authorization and token
-requests differs. Create a Desktop client. The app uses
-`http://127.0.0.1:<ephemeral-port>` consistently for both requests.
+requests differs. The built-in client is a Desktop app; if you added an
+override file, replace it with a Desktop client (or remove it to use the
+built-in one). The app uses `http://127.0.0.1:<ephemeral-port>` consistently
+for both requests.
 
 ### `access_denied`, `admin_policy_enforced`, or `org_internal`
 
@@ -258,12 +266,23 @@ but the account is outside the organization, or a Workspace administrator blocks
 the scope. Add the account as a test user for Testing mode, or have the
 administrator allow the client. The application cannot override these policies.
 
+### Google says "khat hasn't verified this app"
+
+Google displays its unverified-app warning until the app has completed Google's
+OAuth verification process. khat's public distribution is still in progress;
+see [OAuth verification and public distribution](oauth-verification.md). The
+warning is controlled by Google, not by local settings. Continue only if you
+trust the source or build you installed, and review the requested read-only
+Gmail permission on the consent screen.
+
 ### Gmail API disabled or access denied (HTTP 403)
 
-Enable the Gmail API in the same Cloud project as the OAuth client. A 403 can
-also mean the wrong account authorized, a missing scope, a Workspace restriction,
-or rate limiting. The app's error message distinguishes rate-limit/quota reasons
-when Gmail supplies them.
+Enable the Gmail API in the same Cloud project as the OAuth client. When using
+the built-in client, that project is already configured; if you created a
+custom `oauth-client.json` override, enable the Gmail API in that project. A
+403 can also mean the wrong account authorized, a missing scope, a Workspace
+restriction, or rate limiting. The app's error message distinguishes
+rate-limit/quota reasons when Gmail supplies them.
 
 ### Rate limits, quota errors, or repeated server failures
 
@@ -360,11 +379,11 @@ application's runtime files.
 
 ## Backup, reset, and privacy
 
-- Back up `config.json` and `oauth-client.json` as sensitive files. Stop the
-  service before copying `state.db`; include `state.db-wal` and `state.db-shm`
-  if present, or use `sqlite3 state.db ".backup backup.db"` when the CLI is
-  available. A copy of only the main database while WAL is active can miss
-  recent state.
+- Back up `config.json` and any optional `oauth-client.json` override as
+  sensitive files. Stop the service before copying `state.db`; include
+  `state.db-wal` and `state.db-shm` if present, or use
+  `sqlite3 state.db ".backup backup.db"` when the CLI is available. A copy of
+  only the main database while WAL is active can miss recent state.
 - To reset synchronization history, stop the service, move `state.db` and its
   WAL/SHM files aside, and restart. The next successful check becomes a new
   baseline and will not notify about existing messages. Keep the config and
@@ -383,5 +402,6 @@ application's runtime files.
 
 - [Install, run, and remove khat](installation.md)
 - [Google Cloud and OAuth setup](google-oauth-setup.md)
+- [OAuth verification and public distribution](oauth-verification.md)
 - [Notifications and Do Not Disturb](notifications-and-dnd.md)
 - [Architecture and internals](architecture.md)

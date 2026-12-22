@@ -24,6 +24,7 @@ private slots:
     void corruptConfigKeepsPreviousValues();
     void missingConfigIsFirstLaunch();
     void oauthPlaceholdersRejected();
+    void builtInOAuthClientIsValid();
     void oauthValidationRejectsBroadScope();
     void oauthValidationRejectsRemoteHttp();
     void oauthRoundTrip();
@@ -154,6 +155,18 @@ void TestConfig::oauthPlaceholdersRejected()
     config.clientSecret = QStringLiteral("REPLACE_WITH_SECRET");
     QVERIFY(!validateOAuthClientConfig(config).isEmpty());
     QVERIFY(isPlaceholderValue(QStringLiteral("YOUR_CLIENT_ID")));
+}
+
+void TestConfig::builtInOAuthClientIsValid()
+{
+    const OAuthClientConfig config = builtInOAuthClientConfig();
+    QVERIFY2(validateOAuthClientConfig(config).isEmpty(),
+             qPrintable(validateOAuthClientConfig(config).join(' ')));
+    QCOMPARE(config.authUri,
+             QUrl(QStringLiteral("https://accounts.google.com/o/oauth2/v2/auth")));
+    QCOMPARE(config.tokenUri, QUrl(QStringLiteral("https://oauth2.googleapis.com/token")));
+    QCOMPARE(config.revokeUri, QUrl(QStringLiteral("https://oauth2.googleapis.com/revoke")));
+    QCOMPARE(config.scope, QStringLiteral("https://www.googleapis.com/auth/gmail.readonly"));
 }
 
 void TestConfig::oauthValidationRejectsBroadScope()

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy Policy — khat</title>
+  <meta name="description" content="khat Privacy Policy: local-first Gmail notifications, read-only access, no developer server, no telemetry, and Google API Services User Data Policy Limited Use compliance.">
+  <link rel="canonical" href="https://kodejeet.github.io/khat/privacy.html">
+  <meta name="theme-color" content="#1d6b47" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111612" media="(prefers-color-scheme: dark)">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="index.html">
+        <img src="assets/icon.png" alt="" width="28" height="28">
+        khat
+      </a>
+      <nav aria-label="Main">
+        <ul>
+          <li><a href="index.html#features">Features</a></li>
+          <li><a href="index.html#install">Install</a></li>
+          <li><a href="privacy.html" aria-current="page">Privacy</a></li>
+          <li><a href="terms.html">Terms</a></li>
+          <li><a href="support.html">Support</a></li>
+          <li><a href="https://github.com/kodejeet/khat">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap prose">
+    <h1>Privacy Policy</h1>
+    <p class="meta">Effective and last updated: December 23, 2026</p>
+
+    <p>khat is an open-source desktop notifier for Gmail on Linux GNOME. It is designed local-first: khat has no developer-operated backend, collects no analytics or telemetry, and communicates with Google APIs only to show notifications for the Gmail accounts you explicitly connect.</p>
+
+    <h2>Google user data khat accesses</h2>
+    <p>When you connect a Gmail account, khat requests the Google OAuth scope <code>https://www.googleapis.com/auth/gmail.readonly</code>. Using that permission, khat accesses:</p>
+    <ul>
+      <li><strong>Gmail profile information:</strong> the account's email address, used to identify and display the connected mailbox.</li>
+      <li><strong>Message metadata:</strong> message ID, thread ID, sender, subject, a short snippet, received timestamp, and label IDs for inbox messages. Message bodies and attachments are not downloaded or stored.</li>
+      <li><strong>Mailbox history information:</strong> Gmail history IDs and message IDs needed to find messages that arrived since the previous check and avoid duplicate notifications.</li>
+      <li><strong>OAuth credentials:</strong> access and refresh tokens issued by Google.</li>
+      <li><strong>Optional inbox events:</strong> if you explicitly configure a private Google Cloud Pub/Sub topic and reauthorize, khat requests the Pub/Sub scope, calls Gmail's <code>users.watch</code> method, and pulls notifications from that topic to wake the mail checker.</li>
+    </ul>
+    <p>khat does not request permission to send, delete, modify, or change Gmail settings, and does not use IMAP, SMTP, or POP.</p>
+
+    <h2>How khat uses Google user data</h2>
+    <ul>
+      <li>To show native desktop notifications containing the sender, subject, and optional short preview.</li>
+      <li>To open the exact message in Gmail when you click a notification.</li>
+      <li>To remember which messages have already been seen and keep the sync history cursor so notifications work reliably across restarts and overlapping checks.</li>
+      <li>To refresh expired access tokens and, when you choose to remove an account, request revocation of the Google grant.</li>
+    </ul>
+    <p>khat does not use Google user data for advertising, profiling, creditworthiness, surveillance, or any purpose unrelated to the notification functionality you request. khat does not sell Google user data. khat does not use Google Workspace APIs or Google user data to develop, improve, or train generalized or frontier AI or machine-learning models.</p>
+
+    <h2>Sharing and disclosure</h2>
+    <p>khat does not share, transfer, sell, or disclose Google user data to any third party. There is no developer server, cloud database, analytics service, crash reporter, or telemetry endpoint. Data travels only between your device and Google's APIs over HTTPS, or between components on your device. Clicking a notification opens a message in your own browser at <code>mail.google.com</code>.</p>
+    <p>No human reads your Gmail data through khat. Account emails, message metadata, and tokens remain on your computer. If you choose to publish diagnostics, logs, or screenshots in a help request, you do so voluntarily.</p>
+
+    <h2>Local storage, security, and retention</h2>
+    <ul>
+      <li><strong>OAuth tokens</strong> are stored in the GNOME Keyring via Secret Service, not in plain files, and are never written to application logs.</li>
+      <li><strong>Configuration</strong> (<code>~/.config/khat/config.json</code>) stores connected account identifiers, email addresses, notification preferences, and optional Pub/Sub topic names. The optional custom OAuth client file (<code>~/.config/khat/oauth-client.json</code>) is mode <code>0600</code>.</li>
+      <li><strong>Sync state</strong> (<code>~/.local/share/khat/state.db</code>) stores message IDs, history cursors, timestamps, and short error messages for deduplication and status. Message bodies, attachments, and full message content are not stored.</li>
+      <li>Data in transit is protected with HTTPS/TLS. OAuth uses the authorization-code flow with PKCE and a random loopback callback on <code>127.0.0.1</code>.</li>
+    </ul>
+    <p><strong>Retention and deletion:</strong> khat keeps local data until you remove it. Use <strong>Settings → Accounts → Remove...</strong> to remove an account; khat attempts to revoke the Google grant, deletes the token from Secret Service, and deletes that account's local synchronization state. You can also revoke access anytime at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>. Running the uninstall script with <code>--purge</code> removes local khat configuration and state. Because there is no developer server, there is no remote copy for the developer to delete.</p>
+
+    <h2>Google API Services User Data Policy and Limited Use</h2>
+    <p>khat's use of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. khat requests only the narrowest scopes needed for its notification features and limits use of Google user data to providing and improving those user-facing features.</p>
+
+    <h2>Changes and contact</h2>
+    <p>If khat's data practices change, this policy will be updated with a new effective date and, where appropriate, a notice in the application. Questions, privacy requests, or concerns can be raised through the <a href="support.html">Support</a> page or the public repository at <a href="https://github.com/kodejeet/khat/issues">github.com/kodejeet/khat/issues</a>.</p>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <p>© 2026 khat contributors · GPL-3.0-or-later</p>
+      <div class="footer-links">
+        <a href="privacy.html">Privacy</a>
+        <a href="terms.html">Terms</a>
+        <a href="support.html">Support</a>
+        <a href="https://github.com/kodejeet/khat">Source</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

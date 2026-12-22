@@ -4,6 +4,11 @@
 
 namespace {
 constexpr auto kGmailReadonlyScope = "https://www.googleapis.com/auth/gmail.readonly";
+constexpr auto kBuiltInClientId =
+    "1020255544070-eti08cr15cmopt133vcrbshtce89erfc.apps.googleusercontent.com";
+// Desktop client secrets are non-confidential by design (Google ships them in
+// installed applications). User tokens never live here.
+constexpr auto kBuiltInClientSecret = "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";
 
 bool isSecureEndpoint(const QUrl &url)
 {
@@ -27,6 +32,14 @@ OAuthClientConfig defaultOAuthClientConfig()
     config.tokenUri = QUrl(QStringLiteral("https://oauth2.googleapis.com/token"));
     config.revokeUri = QUrl(QStringLiteral("https://oauth2.googleapis.com/revoke"));
     config.scope = QString::fromLatin1(kGmailReadonlyScope);
+    return config;
+}
+
+OAuthClientConfig builtInOAuthClientConfig()
+{
+    OAuthClientConfig config = defaultOAuthClientConfig();
+    config.clientId = QString::fromLatin1(kBuiltInClientId);
+    config.clientSecret = QString::fromLatin1(kBuiltInClientSecret);
     return config;
 }
 

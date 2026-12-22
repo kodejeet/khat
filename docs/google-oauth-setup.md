@@ -1,11 +1,18 @@
 # Google Cloud and OAuth setup
 
-This guide describes the Google Cloud configuration and local OAuth client file
-needed by khat. It follows Google's current documentation for **Desktop app**
-OAuth clients and the authorization-code flow with PKCE.
+Normal khat installations do **not** need a Google Cloud project or a local
+OAuth client file: khat includes its own public **Desktop app** OAuth client
+and uses it whenever `~/.config/khat/oauth-client.json` is absent. This guide
+covers:
 
-Checked against Google's published documentation on 2026-10-26. Google can
-change console labels, quotas, and verification rules; follow the links in this
+- how the built-in client and optional override work;
+- the Google Cloud and verification configuration for the khat project;
+- how forks or self-hosters can supply their own Desktop client override.
+
+It follows Google's current documentation for **Desktop app** OAuth clients and
+the authorization-code flow with PKCE. Checked against Google's published
+documentation on 2026-10-26 and re-reviewed on 2026-12-23. Google can change
+console labels, quotas, and verification rules; follow the links in this
 document if the console differs.
 
 ## Current implementation status
@@ -15,20 +22,56 @@ document if the console differs.
   Service/Keyring token storage, background refresh, `invalid_grant` handling,
   and Add/Reauthorize/Remove account actions. Tests use loopback fake OAuth and
   Gmail endpoints plus a private-bus Secret Service fake.
-- [implemented, tested] The application settings, separate OAuth client file,
-  placeholder detection, HTTPS endpoint validation, and exact-scope validation.
-  See `config/oauth-client.example.json`.
+- [implemented, tested] The built-in public Desktop client
+  (`builtInOAuthClientConfig()`), an optional local `oauth-client.json`
+  override, fail-closed validation for a malformed override, placeholder
+  detection, HTTPS endpoint validation, and exact-scope validation. See
+  `config/oauth-client.example.json`.
 - [verified live on 2026-10-27] Consent, token exchange, Secret Service storage,
   Gmail profile lookup, the first Gmail baseline, and a subsequent read-only
-  check completed with a locally supplied Desktop client and explicit user
-  consent. The account, mode-0600 config/state files, and an unlocked Secret
-  Service item were verified without reading or printing token values. The
-  automated tests still never contact Google or write the real keyring. A live
-  notification for a newly arrived message has not yet been observed.
+  check completed with explicit user consent using the project's Desktop client
+  values supplied through a local override file. Those client values are the
+  same public client now built into khat; the no-file fallback path itself is
+  covered by automated tests rather than a separate consent run. The account,
+  mode-0600 config/state files, and an unlocked Secret Service item were
+  verified without reading or printing token values. The automated tests still
+  never contact Google or write the real keyring. A live notification for a
+  newly arrived message has not yet been observed.
+- [not submitted] Google OAuth verification is not complete. The app is
+  subject to Google's unverified-app warning and restricted-scope policies
+  until Google approves it. See
+  [OAuth verification and public distribution](oauth-verification.md).
 
-Do not paste real credentials into this repository, an issue, a chat, or a log.
-The only file that should contain them is your local
-`~/.config/khat/oauth-client.json`, mode `0600`.
+The built-in Desktop client secret is a public installed-app identifier, not a
+user credential: Google treats secrets shipped in desktop applications as
+non-confidential, and it cannot grant access without the user's explicit
+browser consent. User access and refresh tokens never live in source or JSON
+files; they are stored in Secret Service/GNOME Keyring.
+
+Do not paste real user tokens, custom client secrets, or private email content
+into this repository, an issue, a chat, or a log. A custom override file, when
+present, belongs only at `~/.config/khat/oauth-client.json` with mode `0600`.
+
+## Built-in client and optional local override
+
+`OAuthManager::loadOAuthClientConfig()` selects the client at authorization or
+token refresh time:
+
+- **No override file**: use `builtInOAuthClientConfig()`, which points at the
+  public khat Desktop client and Google's HTTPS OAuth endpoints.
+- **Valid `~/.config/khat/oauth-client.json`**: use that local Desktop client
+  instead. Google's downloaded `{"installed": {...}}` wrapper is accepted.
+- **Invalid or placeholder override file**: fail with a configuration error.
+  Do not silently fall back to the built-in client.
+
+To remove a custom override and return to the built-in client:
+
+```sh
+rm -f "$HOME/.config/khat/oauth-client.json"
+```
+
+Then reauthorize any account if the custom client's grant is no longer valid.
+Never log the contents of the override file or a token.
 
 ## What the application requests
 
@@ -52,7 +95,14 @@ It does not request send, delete, modify, settings, IMAP/SMTP, or full-mailbox
 access. There is no backend server, analytics, or telemetry. The flow uses a
 loopback redirect on `127.0.0.1`; no public callback URL is required.
 
-## 1. Create a Google Cloud project
+## Optional: use your own Google Cloud project
+
+Skip to [How authorization works](#6-how-authorization-works) if you are using
+khat's built-in Desktop client. The following sections are for maintainers
+configuring khat's own Google Cloud app or for forks/self-hosters who want to
+override the built-in client.
+
+### 1. Create a Google Cloud project
 
 1. Open <https://console.cloud.google.com/projectcreate>.
 2. Create a project and select it. The project ID is permanent and does not have
@@ -63,7 +113,7 @@ A personal project is sufficient for this application. If you use a Google
 Workspace account, your administrator may restrict third-party app access or
 restricted Gmail scopes; that policy is outside this application's control.
 
-## 2. Enable the Gmail API
+### 2. Enable the Gmail API
 
 1. Open <https://console.cloud.google.com/apis/library/gmail.googleapis.com>.
 2. Confirm the correct project is selected.
@@ -73,7 +123,7 @@ If the page asks you to enable billing, review Google's current terms. This
 application uses no paid service, but Google controls Gmail API quota and
 billing policy.
 
-## 3. Configure the OAuth consent screen / Google Auth Platform
+### 3. Configure the OAuth consent screen / Google Auth Platform
 
 Google has renamed parts of this UI to **Google Auth Platform**. The exact
 navigation varies, but the required settings are the same.
@@ -105,7 +155,7 @@ navigation varies, but the required settings are the same.
 You do not need to add a web redirect URI. The application uses a Desktop OAuth
 client and an ephemeral loopback port.
 
-### Testing mode
+#### Testing mode
 
 An External app whose publishing status is **Testing**:
 
@@ -118,7 +168,7 @@ An External app whose publishing status is **Testing**:
 For a personal notifier, Testing is the simplest starting point, but you will
 need to reauthorize the account with **Reauthorize** about once a week.
 
-### Production mode and the unverified-app cap
+#### Production mode and the unverified-app cap
 
 If you publish the app to **In production**:
 
@@ -136,7 +186,7 @@ warning. That exception is not a statement that any use is exempt from Google's
 API User Data Policy or from Workspace administrator controls. See
 <https://support.google.com/cloud/answer/13464323>.
 
-### Verification and restricted-scope review
+#### Verification and restricted-scope review
 
 If you distribute the app more broadly, or if Google determines that your use
 requires review, an app requesting `gmail.readonly` must complete OAuth app
@@ -150,9 +200,10 @@ through the App Defense Alliance's CASA framework. See:
 Verification and CASA are Google processes; this project does not automate or
 guarantee them. They are generally unnecessary for a single-user local build
 that stays within the personal-use/testing limits, but Google makes the final
-determination.
+determination. The public-distribution status and analysis are tracked in
+[OAuth verification and public distribution](oauth-verification.md).
 
-## 4. Create a Desktop OAuth client
+### 4. Create a Desktop OAuth client
 
 1. Open <https://console.cloud.google.com/auth/clients>.
 2. Click **Create client**.
@@ -189,9 +240,10 @@ default `revoke_uri` and `gmail.readonly` scope when they are absent, and still
 rejects token fields. Alternatively, use the flat format in the next section.
 Do not commit either file.
 
-## 5. Create the local OAuth client file
+### 5. Create the local OAuth client override
 
-Create the configuration directory and a mode-`0600` file from the example:
+This step is optional for normal khat use. Create the configuration directory
+and a mode-`0600` file from the example only when supplying your own client:
 
 ```sh
 install -d -m 700 "$HOME/.config/khat"
@@ -225,9 +277,10 @@ Fields:
 Notes:
 
 - Google treats desktop client secrets as non-confidential because they ship
-  with installed software. This project still keeps the file mode `0600` and
-  refuses to log it. The current validator requires `client_secret` because a
-  downloaded Desktop client includes one; it is not an authorization token.
+  with installed software. The built-in client follows that model, and a local
+  override file is still kept at mode `0600` and is never logged. The validator
+  requires `client_secret` because a downloaded Desktop client includes one; it
+  is not an authorization token.
 - The loader accepts either the flat fields above or Google's downloaded
   `{"installed": {...}}` wrapper. It rejects placeholder text, a client ID with
   the wrong suffix, non-HTTPS endpoints (loopback HTTP is allowed only for local
@@ -245,6 +298,8 @@ Notes:
   terminal scrollback or shell history.
 
 ## 6. How authorization works
+
+Use the built-in client unless you deliberately created an override above.
 
 1. In **Settings → Accounts**, choose **Add Account...**. While the flow is
    running, the account buttons are disabled and the window shows progress.
@@ -301,27 +356,38 @@ flow. It does not request an identity scope just to learn the email address.
 
 ## 8. What you must provide for real authorization
 
-To use the notifier with a real mailbox, you must:
+For a normal installation using the built-in Desktop client:
+
+1. unlock your login keyring;
+2. open khat Settings, choose **Add Account...**, and complete Google's consent
+   screen in your browser;
+3. optionally enable the systemd user service after authorization succeeds.
+
+While the Google Cloud app is in Testing mode, your account must be added as a
+test user, Google shows the unverified-app warning, and authorizations expire
+after seven days. Once the app is published but unverified, the warning and
+unverified-user cap still apply. Verification is a Google review process; see
+[OAuth verification and public distribution](oauth-verification.md).
+
+For a custom override using your own Google Cloud project, also:
 
 1. create the Google Cloud project and enable the Gmail API;
 2. configure the consent screen and add your account as a test user (or
    publish the app);
 3. create a **Desktop app** OAuth client;
-4. put its values in `~/.config/khat/oauth-client.json` with mode
-   `0600`;
-5. unlock your login keyring, open the app's settings, choose **Add Account...**,
-   and complete Google's consent screen;
-6. optionally enable the systemd user service after authorization succeeds.
+4. put its values in `~/.config/khat/oauth-client.json` with mode `0600`.
 
 Those steps require your credentials and consent. The automated test suite uses
 loopback fake OAuth and Gmail endpoints and a private D-Bus fake Secret Service,
-so it never contacts Google or writes to your real keyring. The live verification
-used a user-supplied client and an explicitly consented account. No real token,
-consent result, or keyring item exists in this repository.
+so it never contacts Google or writes to your real keyring. The live
+verification used the same Desktop client values supplied through a local
+override file and an explicitly consented account. No user token, consent
+result, or keyring item exists in this repository.
 
 ## Related documentation
 
 - [Install, run, and remove khat](installation.md)
+- [OAuth verification and public distribution](oauth-verification.md)
 - [Resource use, API cost, and troubleshooting](operations.md)
 - [Notifications and Do Not Disturb](notifications-and-dnd.md)
 - [Architecture and internals](architecture.md)
