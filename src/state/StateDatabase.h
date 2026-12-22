@@ -39,6 +39,15 @@ public:
     QList<AccountState> accountStates(QString *error = nullptr);
     bool deleteAccount(const QString &accountId, QString *error = nullptr);
 
+    // Connection-local staging contains IDs only, scoped to a single sync.
+    bool clearStaged(const QString &accountId, QString *error = nullptr);
+    bool stageUnseen(const QString &accountId, const QList<MessageSummary> &page,
+                     QString *error);
+    bool nextStaged(const QString &accountId, qint64 *position, QStringList *ids,
+                    QString *error);
+    bool commitStagedBaseline(const QString &accountId, qint64 epoch,
+                              qint64 historyId, QString *error);
+
     // First-launch synchronization: record every currently matching message as
     // seen and mark the account baseline complete without notifying.
     bool applyBaseline(const QString &accountId, const QList<MessageSummary> &messages,
@@ -54,6 +63,8 @@ public:
                          QString *error = nullptr);
     bool markSyncSuccess(const QString &accountId, qint64 syncEpoch,
                          QString *error = nullptr);
+    bool completeSync(const QString &accountId, qint64 syncEpoch, qint64 historyId,
+                      QString *error);
     bool markSyncError(const QString &accountId, qint64 attemptEpoch,
                        const QString &message, QString *error = nullptr);
 

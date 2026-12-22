@@ -165,7 +165,7 @@ void TestOAuth::tokenClientExchangeRefreshRevoke()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     OAuthTokenClient client(&network);
     client.setClientConfig(testClientConfig(server.apiBaseUrl().resolved(QUrl("/"))));
     QSignalSpy received(&client, &OAuthTokenClient::tokenReceived);
@@ -232,7 +232,7 @@ void TestOAuth::tokenClientMapsInvalidGrant()
                               "\"error_description\":\"Token has been expired or revoked.\"}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     OAuthTokenClient client(&network);
     client.setClientConfig(testClientConfig(server.apiBaseUrl().resolved(QUrl("/"))));
     QSignalSpy received(&client, &OAuthTokenClient::tokenReceived);
@@ -263,7 +263,7 @@ void TestOAuth::gmailProfileFetchesEmail()
         return FakeGmailServer::Response{401, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     GmailClient client(&network);
     client.setApiBaseUrl(server.apiBaseUrl());
     client.setAccessToken(QStringLiteral("profile-token"));

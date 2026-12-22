@@ -8,6 +8,7 @@
 
 #include <QApplication>
 #include <QDateTime>
+#include <QFileInfo>
 #include <QHash>
 #include <QLabel>
 #include <QNetworkAccessManager>
@@ -164,14 +165,41 @@ QByteArray emptyPage()
     return QByteArrayLiteral("{\"messages\":[]}");
 }
 
-AppControllerOptions controllerOptions(const AppPaths &paths, const FakeGmailServer &server)
+AppControllerOptions controllerOptions(const AppPaths &paths, FakeGmailServer &server)
 {
     AppControllerOptions options;
     options.paths = paths;
     options.gmailApiBaseUrl = server.apiBaseUrl();
     options.subscribeToSleep = false;
+    options.syncNetwork = std::make_shared<FixtureNetwork>(server);
     return options;
 }
+// Exercise the real command/snapshot boundary without needing a desktop.
+class SettingsHarness
+{
+public:
+    explicit SettingsHarness(AppController &controller)
+        : m_controller(controller)
+    {
+    }
+
+    bool open()
+    {
+        window = std::make_unique<SettingsWindow>();
+        QObject::connect(window.get(), &SettingsWindow::commandRequested,
+                         &m_controller, &AppController::handleSettingsCommand);
+        QObject::connect(&m_controller, &AppController::settingsChanged,
+                         window.get(), [this] { window->applySnapshot(m_controller.settingsSnapshot()); });
+        QObject::connect(&m_controller, &AppController::stopping, window.get(), &QWidget::close);
+        if (!window->applySnapshot(m_controller.settingsSnapshot()))
+            return false;
+        window->show();
+        return true;
+    }
+
+    AppController &m_controller;
+    std::unique_ptr<SettingsWindow> window;
+};
 } // namespace
 
 class TestAppController : public QObject
@@ -189,6 +217,7 @@ private slots:
     void oauthAddAccountSavesConfigAndToken();
     void oauthUnauthorizedRefreshesToken();
     void oauthInvalidGrantRequiresReauthorization();
+    void oauthReauthorizeFromEmptyStoreAndRestart();
     void oauthAccountRemovalRevokesAndDeletesToken();
 };
 
@@ -243,6 +272,17 @@ void TestAppController::initializesIdleWithoutTokensAndStartsAfterTokenAppears()
                                                        &error),
              qPrintable(error));
     QVERIFY(state.baselineDone);
+    const auto scheduled = controller.scheduler()->nextCheckEpoch();
+    tokens->tokens.insert("acct-one", "rotated");
+    controller.reloadAccounts();
+    QVERIFY(!controller.scheduler()->isCheckRunning());
+    QCOMPARE(controller.scheduler()->nextCheckEpoch(), scheduled);
+    QCOMPARE(controller.scheduler()->accounts().first().accessToken, "rotated");
+    QVERIFY(controller.checkNow());
+    QVERIFY(controller.checkNow());
+    QVERIFY(controller.checkNow());
+    QTRY_COMPARE(finished.count(), 3);
+    QCOMPARE(server.syncRequestCount(), 3);
     controller.shutdown();
 }
 
@@ -281,10 +321,11 @@ void TestAppController::startsAuthorizedAccountAndPreservesBaselineAcrossRestart
         QVERIFY(state.baselineDone);
         QVERIFY(state.lastSyncEpoch > 0);
 
-        QVERIFY(controller.showSettings());
-        QVERIFY(controller.settingsWindow());
-        controller.settingsWindow()->close();
-        QVERIFY(!controller.settingsWindow()->isVisible());
+        SettingsHarness ui(controller);
+        QVERIFY(ui.open());
+        QVERIFY(ui.window.get());
+        ui.window.get()->close();
+        QVERIFY(!ui.window.get()->isVisible());
         QVERIFY(controller.scheduler()->isRunning());
         QVERIFY(controller.scheduler()->nextCheckEpoch() > 0);
         controller.shutdown();
@@ -355,10 +396,11 @@ void TestAppController::settingsWindowIsLazyAndStaysReopenable()
     AppController controller(controllerOptions(paths, server), tokens);
     QString error;
     QVERIFY2(controller.initialize(&error), qPrintable(error));
-    QVERIFY(controller.settingsWindow() == nullptr);
+    SettingsHarness ui(controller);
+    QVERIFY(!ui.window);
 
-    QVERIFY(controller.showSettings());
-    SettingsWindow *window = controller.settingsWindow();
+    QVERIFY(ui.open());
+    SettingsWindow *window = ui.window.get();
     QVERIFY(window);
     QVERIFY(window->isVisible());
 
@@ -375,8 +417,11 @@ void TestAppController::settingsWindowIsLazyAndStaysReopenable()
 
     window->close();
     QVERIFY(!window->isVisible());
-    QVERIFY(controller.showSettings());
-    QCOMPARE(controller.settingsWindow(), window);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    ui.window.reset();
+    QVERIFY(!ui.window);
+    QVERIFY(ui.open());
+    window = ui.window.get();
     QVERIFY(window->isVisible());
 
     controller.shutdown();
@@ -439,7 +484,7 @@ void TestAppController::oauthLoadsStoredTokenAndStartsPolling()
         return FakeGmailServer::Response{200, emptyPage()};
     };
 
-    QNetworkAccessManager oauthNetwork;
+    FixtureNetwork oauthNetwork(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     store->tokens.insert(QStringLiteral("acct-one"),
@@ -497,7 +542,7 @@ void TestAppController::oauthAddAccountSavesConfigAndToken()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager oauthNetwork;
+    FixtureNetwork oauthNetwork(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     auto manager =
@@ -517,8 +562,9 @@ void TestAppController::oauthAddAccountSavesConfigAndToken()
     QTRY_COMPARE_WITH_TIMEOUT(initial.count(), 1, 5000);
     QCOMPARE(controller.configStore()->config().accounts.size(), 0);
 
-    QVERIFY(controller.showSettings());
-    SettingsWindow *window = controller.settingsWindow();
+    SettingsHarness ui(controller);
+    QVERIFY(ui.open());
+    SettingsWindow *window = ui.window.get();
     auto *add = window->findChild<QPushButton *>(QStringLiteral("addAccountButton"));
     auto *message = window->findChild<QLabel *>(QStringLiteral("accountMessage"));
     QVERIFY(add);
@@ -595,7 +641,7 @@ void TestAppController::oauthUnauthorizedRefreshesToken()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager oauthNetwork;
+    FixtureNetwork oauthNetwork(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     store->tokens.insert(QStringLiteral("acct-one"),
@@ -656,7 +702,7 @@ void TestAppController::oauthInvalidGrantRequiresReauthorization()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager oauthNetwork;
+    FixtureNetwork oauthNetwork(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     store->tokens.insert(QStringLiteral("acct-one"),
@@ -687,13 +733,100 @@ void TestAppController::oauthInvalidGrantRequiresReauthorization()
     QString token;
     QVERIFY(!manager->accessToken(QStringLiteral("acct-one"), &token));
 
-    QVERIFY(controller.showSettings());
-    auto *message = controller.settingsWindow()->findChild<QLabel *>(
+    SettingsHarness ui(controller);
+    QVERIFY(ui.open());
+    auto *message = ui.window.get()->findChild<QLabel *>(
         QStringLiteral("accountMessage"));
     QVERIFY(message);
     QVERIFY(!message->isHidden());
     QVERIFY(message->text().contains(QStringLiteral("Reauthorize")));
     controller.shutdown();
+}
+
+void TestAppController::oauthReauthorizeFromEmptyStoreAndRestart()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto paths = testPaths(dir);
+    const QString id = QStringLiteral("acct-one");
+    AppConfig config = defaultAppConfig();
+    config.accounts = {account(id, QStringLiteral("one@example.com"))};
+    QString error;
+    QVERIFY2(saveConfig(paths, config, &error), qPrintable(error));
+    QVERIFY(!QFileInfo::exists(paths.stateFile));
+
+    FakeGmailServer server;
+    QVERIFY(server.start());
+    int exchanges = 0;
+    int historyChecks = 0;
+    server.bodyHandler = [&](const QUrl &url, const QByteArray &auth, const QByteArray &body) {
+        if (url.path() == "/token" && formBody(body).queryItemValue("code") == "new-code") {
+            ++exchanges;
+            return FakeGmailServer::Response{200, oauthTokenResponse("new-access", "new-refresh")};
+        }
+        if (auth != "Bearer new-access")
+            return FakeGmailServer::Response{401, "{}"};
+        if (url.path().endsWith("/users/me/profile"))
+            return FakeGmailServer::Response{200, R"({"emailAddress":"one@example.com","historyId":"151"})"};
+        if (url.path().endsWith("/users/me/messages"))
+            return FakeGmailServer::Response{200, emptyPage()};
+        if (url.path().endsWith("/users/me/history")
+            && QUrlQuery(url).queryItemValue("startHistoryId") == "151") {
+            ++historyChecks;
+            return FakeGmailServer::Response{200, R"({"historyId":"152"})"};
+        }
+        return FakeGmailServer::Response{404, "{}"};
+    };
+
+    // Only the durable store and the database survive the controller restart.
+    QHash<QString, OAuthToken> saved;
+    int browserOpens = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        FixtureNetwork network(server);
+        auto owner = std::make_unique<FakeOAuthTokenStore>();
+        auto *store = owner.get();
+        store->tokens = saved;
+        auto manager = std::make_shared<OAuthManager>(std::move(owner), &network);
+        QVERIFY(manager->setOAuthClientConfig(testOAuthClientConfig(server)));
+        manager->setBrowserOpener([&](const QUrl &url) {
+            ++browserOpens;
+            scheduleOAuthCallback(&network, url, QStringLiteral("new-code"));
+            return true;
+        });
+        AppController controller(controllerOptions(paths, server), {}, manager);
+        QSignalSpy initial(manager.get(), &OAuthManager::initialTokenLoadFinished);
+        QSignalSpy authorized(manager.get(), &OAuthManager::authorizationFinished);
+        QSignalSpy checked(controller.scheduler(), &SyncScheduler::checkFinished);
+        QVERIFY2(controller.initialize(&error), qPrintable(error));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.count(), 1, 5000);
+        if (pass == 0) {
+            QVERIFY(store->tokens.isEmpty());
+            QVERIFY(controller.isWaitingForAuthorization());
+            QCOMPARE(server.requests.size(), 0);
+            SettingsHarness ui(controller);
+            QVERIFY(ui.open());
+            auto *button = ui.window->findChild<QPushButton *>("reauthorizeButton");
+            QVERIFY(button && button->isEnabled());
+            button->click();
+            QTRY_COMPARE_WITH_TIMEOUT(authorized.count(), 1, 5000);
+            QCOMPARE(authorized.first().at(0).toString(), id);
+            QVERIFY(!authorized.first().at(2).toBool());
+            QCOMPARE(store->tokens.value(id).refreshToken, QStringLiteral("new-refresh"));
+            saved = store->tokens;
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(checked.count(), 1, 5000);
+        QVERIFY(!controller.isWaitingForAuthorization());
+        QCOMPARE(controller.configStore()->config().accounts.size(), 1);
+        AccountState state;
+        QVERIFY2(controller.stateDatabase()->accountState(id, &state, &error), qPrintable(error));
+        QVERIFY2(state.lastError.isEmpty(), qPrintable(state.lastError));
+        QVERIFY(state.baselineDone);
+        QCOMPARE(state.historyId, 151 + pass);
+        QCOMPARE(browserOpens, 1);
+        QCOMPARE(exchanges, 1);
+        QCOMPARE(historyChecks, pass);
+        controller.shutdown();
+    }
 }
 
 void TestAppController::oauthAccountRemovalRevokesAndDeletesToken()
@@ -723,7 +856,7 @@ void TestAppController::oauthAccountRemovalRevokesAndDeletesToken()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager oauthNetwork;
+    FixtureNetwork oauthNetwork(server);
     auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
     auto *store = storeOwner.get();
     store->tokens.insert(QStringLiteral("acct-one"),
@@ -742,8 +875,9 @@ void TestAppController::oauthAccountRemovalRevokesAndDeletesToken()
     QTRY_VERIFY_WITH_TIMEOUT(controller.scheduler()->isRunning(), 5000);
     QTRY_COMPARE_WITH_TIMEOUT(checked.count(), 1, 5000);
 
-    QVERIFY(controller.showSettings());
-    SettingsWindow *window = controller.settingsWindow();
+    SettingsHarness ui(controller);
+    QVERIFY(ui.open());
+    SettingsWindow *window = ui.window.get();
     window->setRemovalConfirmation([](const QString &) { return true; });
     auto *tree = window->findChild<QTreeWidget *>(QStringLiteral("accountsTree"));
     auto *remove = window->findChild<QPushButton *>(QStringLiteral("removeAccountButton"));

@@ -1,15 +1,12 @@
-#include "config/ConfigStore.h"
-#include "connectivity/ConnectivityMonitor.h"
-#include "state/StateDatabase.h"
-#include "sync/SyncScheduler.h"
-#include "sync/SyncService.h"
+#include "app/AppController.h"
+#include "auth/AccessTokenProvider.h"
 #include "ui/SettingsWindow.h"
 
 #include <QAction>
 #include <QCheckBox>
 #include <QKeySequence>
 #include <QLabel>
-#include <QNetworkAccessManager>
+#include <QPersistentModelIndex>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QSpinBox>
@@ -26,28 +23,36 @@ private slots:
     void accountSignalsAndRemoval();
     void authorizationBusyAndMessages();
     void statusReflectsSchedulerAndConnectivity();
-    void quitShortcutRequestsQuit();
+    void closeKeepsMailCheckerRunning();
 };
 
-static bool openDatabase(StateDatabase &db)
+static AppControllerOptions options(const QTemporaryDir &dir)
 {
-    QString error;
-    return db.open(&error);
+    auto paths = AppPaths::fromConfigDir(dir.path());
+    paths.stateFile = dir.filePath("state.db");
+    return {paths, QUrl("http://127.0.0.1:1"), false};
+}
+
+static void bindWindow(SettingsWindow &window, AppController &controller)
+{
+    QObject::connect(&window, &SettingsWindow::commandRequested,
+                     &controller, &AppController::handleSettingsCommand);
+    QObject::connect(&controller, &AppController::settingsChanged, &window, [&] {
+        QVERIFY(window.applySnapshot(controller.settingsSnapshot()));
+    });
 }
 
 void TestSettingsWindow::notificationsPersist()
 {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
-    const QString configPath = dir.filePath(QStringLiteral("config.json"));
-    ConfigStore store(configPath);
+    AppController controller(options(dir), std::make_shared<EmptyAccessTokenProvider>());
     QString error;
-    QVERIFY2(store.load(&error), qPrintable(error));
-
-    StateDatabase db(dir.filePath(QStringLiteral("state.db")));
-    QVERIFY2(openDatabase(db), "cannot open state database");
-
-    SettingsWindow window(&store, &db);
+    QVERIFY2(controller.initialize(&error), qPrintable(error));
+    auto &store = *controller.configStore();
+    SettingsWindow window;
+    bindWindow(window, controller);
+    QVERIFY(window.applySnapshot({{"version", 1}, {"config", appConfigToJson(store.config())}}));
     QCOMPARE(window.windowTitle(), QStringLiteral("khat Settings"));
     auto *enabled = window.findChild<QCheckBox *>(QStringLiteral("notificationsEnabledCheck"));
     auto *interval = window.findChild<QSpinBox *>(QStringLiteral("pollIntervalSpin"));
@@ -79,23 +84,24 @@ void TestSettingsWindow::notificationsPersist()
     QCOMPARE(connection->text(), QStringLiteral("Unknown"));
     QVERIFY(!checkNow->isEnabled());
 
-    int changes = 0;
-    connect(&window, &SettingsWindow::configurationChanged, this,
-            [&changes](const AppConfig &) { ++changes; });
-
+    QSignalSpy changes(&window, &SettingsWindow::commandRequested);
+    controller.handleSettingsCommand({{"action", "notifications"}});
+    QVERIFY(!errorLabel->isHidden());
+    QCOMPARE(changes.count(), 0);
     enabled->setChecked(false);
     interval->setValue(60);
     updates->setChecked(false);
     preview->setChecked(false);
 
-    QCOMPARE(changes, 4);
+    QCOMPARE(changes.count(), 4);
+    QVERIFY(errorLabel->isHidden());
     QCOMPARE(store.config().notifications.enabled, false);
     QCOMPARE(store.config().notifications.pollIntervalMinutes, 60);
     QCOMPARE(store.config().notifications.includeUpdates, false);
     QCOMPARE(store.config().notifications.showPreview, false);
     QVERIFY(hint->text().contains(QStringLiteral("1 hour")));
 
-    ConfigStore reloaded(configPath);
+    ConfigStore reloaded(store.path());
     QVERIFY2(reloaded.load(&error), qPrintable(error));
     QCOMPARE(reloaded.config().notifications.enabled, false);
     QCOMPARE(reloaded.config().notifications.pollIntervalMinutes, 60);
@@ -107,10 +113,10 @@ void TestSettingsWindow::accountSignalsAndRemoval()
 {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
-    ConfigStore store(dir.filePath(QStringLiteral("config.json")));
+    AppController controller(options(dir), std::make_shared<EmptyAccessTokenProvider>());
     QString error;
-    QVERIFY2(store.load(&error), qPrintable(error));
-
+    QVERIFY2(controller.initialize(&error), qPrintable(error));
+    auto &store = *controller.configStore();
     AppConfig config = defaultAppConfig();
     config.accounts = {
         AccountConfig{QStringLiteral("acct-one"), QStringLiteral("user@example.com"),
@@ -120,8 +126,7 @@ void TestSettingsWindow::accountSignalsAndRemoval()
     };
     QVERIFY2(store.save(config, &error), qPrintable(error));
 
-    StateDatabase db(dir.filePath(QStringLiteral("state.db")));
-    QVERIFY2(openDatabase(db), "cannot open state database");
+    auto &db = *controller.stateDatabase();
     QVERIFY2(db.ensureAccount(QStringLiteral("acct-one"), QStringLiteral("user@example.com"),
                               &error),
              qPrintable(error));
@@ -132,7 +137,9 @@ void TestSettingsWindow::accountSignalsAndRemoval()
                               &error),
              qPrintable(error));
 
-    SettingsWindow window(&store, &db);
+    SettingsWindow window;
+    bindWindow(window, controller);
+    QVERIFY(window.applySnapshot(controller.settingsSnapshot()));
     auto *tree = window.findChild<QTreeWidget *>(QStringLiteral("accountsTree"));
     auto *add = window.findChild<QPushButton *>(QStringLiteral("addAccountButton"));
     auto *reauth = window.findChild<QPushButton *>(QStringLiteral("reauthorizeButton"));
@@ -152,12 +159,14 @@ void TestSettingsWindow::accountSignalsAndRemoval()
     QVERIFY(reauth->isEnabled());
     QVERIFY(remove->isEnabled());
 
-    QSignalSpy addSpy(&window, &SettingsWindow::addAccountRequested);
-    QSignalSpy reauthSpy(&window, &SettingsWindow::reauthorizeAccountRequested);
-    QSignalSpy removedSpy(&window, &SettingsWindow::accountRemoved);
-    int configChanges = 0;
-    connect(&window, &SettingsWindow::configurationChanged, this,
-            [&configChanges](const AppConfig &) { ++configChanges; });
+    QSignalSpy addSpy(&controller, &AppController::addAccountRequested);
+    QSignalSpy reauthSpy(&controller, &AppController::reauthorizeAccountRequested);
+    QSignalSpy removedSpy(&controller, &AppController::accountRemoved);
+    const QPersistentModelIndex firstRow(tree->currentIndex());
+    auto status = controller.settingsSnapshot();
+    status.insert("checking", true);
+    QVERIFY(window.applySnapshot(status));
+    QVERIFY(firstRow.isValid());
 
     QVERIFY(add->isEnabled());
     add->click();
@@ -189,7 +198,7 @@ void TestSettingsWindow::accountSignalsAndRemoval()
     QCOMPARE(store.config().accounts.first().id, QStringLiteral("acct-two"));
     QCOMPARE(removedSpy.count(), 1);
     QCOMPARE(removedSpy.first().at(0).toString(), QStringLiteral("acct-one"));
-    QCOMPARE(configChanges, 1);
+    QVERIFY(!firstRow.isValid());
     const QList<AccountState> states = db.accountStates();
     QCOMPARE(states.size(), 1);
     QCOMPARE(states.first().accountId, QStringLiteral("acct-two"));
@@ -198,23 +207,14 @@ void TestSettingsWindow::accountSignalsAndRemoval()
 
 void TestSettingsWindow::authorizationBusyAndMessages()
 {
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    ConfigStore store(dir.filePath(QStringLiteral("config.json")));
-    QString error;
-    QVERIFY2(store.load(&error), qPrintable(error));
-
     AppConfig config = defaultAppConfig();
     config.accounts = {
         AccountConfig{QStringLiteral("acct-one"), QStringLiteral("user@example.com"),
                       QString(), true},
     };
-    QVERIFY2(store.save(config, &error), qPrintable(error));
-
-    StateDatabase db(dir.filePath(QStringLiteral("state.db")));
-    QVERIFY2(openDatabase(db), "cannot open state database");
-
-    SettingsWindow window(&store, &db);
+    SettingsWindow window;
+    QJsonObject snapshot{{"version", 1}, {"config", appConfigToJson(config)}};
+    QVERIFY(window.applySnapshot(snapshot));
     auto *add = window.findChild<QPushButton *>(QStringLiteral("addAccountButton"));
     auto *reauth = window.findChild<QPushButton *>(QStringLiteral("reauthorizeButton"));
     auto *remove = window.findChild<QPushButton *>(QStringLiteral("removeAccountButton"));
@@ -229,24 +229,29 @@ void TestSettingsWindow::authorizationBusyAndMessages()
     QVERIFY(remove->isEnabled());
     QVERIFY(message->isHidden());
 
-    window.setAuthorizationBusy(true);
+    snapshot.insert("busy", true);
+    QVERIFY(window.applySnapshot(snapshot));
     QVERIFY(!add->isEnabled());
     QCOMPARE(add->text(), QStringLiteral("Authorizing..."));
     QVERIFY(!reauth->isEnabled());
     QVERIFY(!remove->isEnabled());
 
-    window.setAccountMessage(QStringLiteral("Waiting for Google authorization."));
+    snapshot.insert("message", "Waiting for Google authorization.");
+    QVERIFY(window.applySnapshot(snapshot));
     QCOMPARE(message->text(), QStringLiteral("Waiting for Google authorization."));
     QVERIFY(!message->isHidden());
     QVERIFY(!message->font().bold());
 
-    window.setAuthorizationBusy(false);
+    snapshot.insert("busy", false);
+    QVERIFY(window.applySnapshot(snapshot));
     QVERIFY(add->isEnabled());
     QCOMPARE(add->text(), QStringLiteral("Add Account..."));
     QVERIFY(reauth->isEnabled());
     QVERIFY(remove->isEnabled());
 
-    window.setAccountMessage(QStringLiteral("Authorization failed."), true);
+    snapshot.insert("message", "Authorization failed.");
+    snapshot.insert("error", true);
+    QVERIFY(window.applySnapshot(snapshot));
     QVERIFY(message->font().bold());
 }
 
@@ -254,24 +259,15 @@ void TestSettingsWindow::statusReflectsSchedulerAndConnectivity()
 {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
-    ConfigStore store(dir.filePath(QStringLiteral("config.json")));
+    AppController controller(options(dir), std::make_shared<EmptyAccessTokenProvider>());
     QString error;
-    QVERIFY2(store.load(&error), qPrintable(error));
-
-    StateDatabase db(dir.filePath(QStringLiteral("state.db")));
-    QVERIFY2(openDatabase(db), "cannot open state database");
-
-    QNetworkAccessManager network;
-    SyncService sync(&db, &network);
-    SyncScheduler scheduler(&sync);
-    ConnectivityMonitor monitor;
+    QVERIFY2(controller.initialize(&error), qPrintable(error));
+    auto &scheduler = *controller.scheduler();
+    auto &monitor = *controller.connectivityMonitor();
+    scheduler.stop();
     monitor.setSimulatedState(ConnectivityMonitor::State::Online);
-    scheduler.setConnectivityMonitor(&monitor);
-    QVERIFY(scheduler.setIntervalMinutes(180));
-
-    SettingsWindow window(&store, &db);
-    window.setScheduler(&scheduler);
-    window.setConnectivityMonitor(&monitor);
+    SettingsWindow window;
+    QVERIFY(window.applySnapshot(controller.settingsSnapshot()));
 
     auto *lastSync = window.findChild<QLabel *>(QStringLiteral("lastSyncValue"));
     auto *nextCheck = window.findChild<QLabel *>(QStringLiteral("nextCheckValue"));
@@ -289,6 +285,7 @@ void TestSettingsWindow::statusReflectsSchedulerAndConnectivity()
     QCOMPARE(lastError->text(), QStringLiteral("None"));
 
     QVERIFY(scheduler.start());
+    QVERIFY(window.applySnapshot(controller.settingsSnapshot()));
     QVERIFY(scheduler.lastSuccessEpoch() > 0);
     QVERIFY(nextCheck->text() != QStringLiteral("Not scheduled"));
     QVERIFY(nextCheck->text() != QStringLiteral("Deferred until online"));
@@ -296,43 +293,50 @@ void TestSettingsWindow::statusReflectsSchedulerAndConnectivity()
     QVERIFY(checkNow->isEnabled());
 
     monitor.setSimulatedState(ConnectivityMonitor::State::Offline);
+    QVERIFY(window.applySnapshot(controller.settingsSnapshot()));
     QCOMPARE(connection->text(), QStringLiteral("Offline"));
     QCOMPARE(nextCheck->text(), QStringLiteral("Deferred until online"));
     QVERIFY(!checkNow->isEnabled());
 
     monitor.setSimulatedState(ConnectivityMonitor::State::Online);
+    QVERIFY(window.applySnapshot(controller.settingsSnapshot()));
     QTRY_VERIFY(nextCheck->text() != QStringLiteral("Deferred until online"));
     QVERIFY(checkNow->isEnabled());
     QCOMPARE(connection->text(), QStringLiteral("Online"));
 
     scheduler.stop();
-    QCOMPARE(nextCheck->text(), QStringLiteral("Not scheduled"));
+    QVERIFY(window.applySnapshot(controller.settingsSnapshot()));
+    QCOMPARE(nextCheck->text(), QStringLiteral("Not running"));
     QVERIFY(!checkNow->isEnabled());
 }
 
-void TestSettingsWindow::quitShortcutRequestsQuit()
+void TestSettingsWindow::closeKeepsMailCheckerRunning()
 {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
-    ConfigStore store(dir.filePath(QStringLiteral("config.json")));
+    AppController controller(options(dir), std::make_shared<EmptyAccessTokenProvider>());
     QString error;
-    QVERIFY2(store.load(&error), qPrintable(error));
+    QVERIFY2(controller.initialize(&error), qPrintable(error));
+    SettingsWindow window;
+    bindWindow(window, controller);
+    auto *action = window.findChild<QAction *>(QStringLiteral("closeSettingsAction"));
+    QVERIFY(action);
+    QVERIFY(action->shortcuts().contains(QKeySequence(QKeySequence::Quit)));
+    QVERIFY(action->shortcuts().contains(QKeySequence(QKeySequence::Close)));
 
-    StateDatabase db(dir.filePath(QStringLiteral("state.db")));
-    QVERIFY2(openDatabase(db), "cannot open state database");
-
-    SettingsWindow window(&store, &db);
-
-    auto *quitAction = window.findChild<QAction *>(QStringLiteral("quitAction"));
-    QVERIFY2(quitAction, "settings window is missing the quit action");
-
-    // The shortcut must be the platform's standard application-quit
-    // sequence, which is Ctrl+Q on Linux.
-    QCOMPARE(quitAction->shortcut(), QKeySequence(QKeySequence::Quit));
-
-    QSignalSpy spy(&window, &SettingsWindow::quitRequested);
-    quitAction->trigger();
-    QCOMPARE(spy.count(), 1);
+    QSignalSpy commands(&window, &SettingsWindow::commandRequested);
+    QSignalSpy closes(&window, &SettingsWindow::closed);
+    window.show();
+    QVERIFY(window.close());
+    QCOMPARE(closes.count(), 1);
+    window.show();
+    action->trigger();
+    QCOMPARE(closes.count(), 2);
+    QVERIFY(!window.isVisible());
+    QCOMPARE(commands.count(), 0);
+    // Even an old helper cannot shut down the notifier via the settings pipe.
+    controller.handleSettingsCommand({{"action", "quit"}});
+    QVERIFY(controller.isInitialized());
 }
 
 QTEST_MAIN(TestSettingsWindow)

@@ -2,6 +2,9 @@
 
 #include <QHostAddress>
 #include <QList>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QTimer>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QUrl>
@@ -133,21 +136,32 @@ public:
 
     bool start()
     {
-        return listen(QHostAddress::LocalHost, 0);
+        return inMemory() || listen(QHostAddress::LocalHost, 0);
+    }
+
+    void close()
+    {
+        closed = true;
+        QTcpServer::close();
+    }
+
+    bool closed = false;
+
+    static bool inMemory()
+    {
+        return qEnvironmentVariableIntValue("KHAT_TEST_IN_MEMORY") == 1;
     }
 
     QUrl apiBaseUrl() const
     {
-        return QUrl(QStringLiteral("http://127.0.0.1:%1/gmail/v1").arg(serverPort()));
+        return QUrl(QStringLiteral("http://127.0.0.1:%1/gmail/v1").arg(inMemory() ? 19876 : serverPort()));
     }
 
     Handler handler;
     BodyHandler bodyHandler;
     QList<Request> requests;
 
-    // Requests aimed at Gmail data endpoints. After every successful check the
-    // sync flow additionally performs one users/me/profile read to learn a
-    // fresh historyId cursor; poll assertions normally exclude that read.
+    // Exclude the profile anchor that precedes a listing.
     QList<Request> syncRequests() const
     {
         QList<Request> result;
@@ -169,4 +183,85 @@ private:
     {
         return url.path().endsWith(QLatin1String("/users/me/profile"));
     }
+};
+
+// Opt-in transport for environments without loopback. By default all tests
+// still use the actual HTTP stack. Responses are always asynchronous.
+class FixtureReply final : public QNetworkReply
+{
+public:
+    FixtureReply(const QNetworkRequest &request, FakeGmailServer::Response response,
+                 QObject *parent)
+        : QNetworkReply(parent), m_body(std::move(response.body))
+    {
+        setRequest(request);
+        setUrl(request.url());
+        if (response.status == 0)
+            setError(ConnectionRefusedError, "Fixture is closed");
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, response.status);
+        setHeader(QNetworkRequest::ContentTypeHeader, response.contentType);
+        open(ReadOnly | Unbuffered);
+        QTimer::singleShot(0, this, [this] {
+            if (isFinished())
+                return;
+            emit readyRead();
+            if (!isFinished()) {
+                setFinished(true);
+                emit finished();
+            }
+        });
+    }
+
+    void abort() override
+    {
+        if (isFinished())
+            return;
+        setError(OperationCanceledError, "Aborted");
+        setFinished(true);
+        emit finished();
+    }
+
+    qint64 bytesAvailable() const override { return m_body.size() - m_pos; }
+
+protected:
+    qint64 readData(char *data, qint64 size) override
+    {
+        const auto count = qMin(size, bytesAvailable());
+        if (!count)
+            return -1;
+        memcpy(data, m_body.constData() + m_pos, count);
+        m_pos += count;
+        return count;
+    }
+
+private:
+    QByteArray m_body;
+    qint64 m_pos = 0;
+};
+
+class FixtureNetwork final : public QNetworkAccessManager
+{
+public:
+    explicit FixtureNetwork(FakeGmailServer &server) : m_server(server) {}
+
+protected:
+    QNetworkReply *createRequest(Operation op, const QNetworkRequest &request,
+                                 QIODevice *outgoing) override
+    {
+        if (!FakeGmailServer::inMemory())
+            return QNetworkAccessManager::createRequest(op, request, outgoing);
+        if (m_server.closed)
+            return new FixtureReply(request, {0, {}}, this);
+        const auto url = request.url();
+        const auto auth = request.rawHeader("Authorization");
+        const auto body = outgoing ? outgoing->readAll() : QByteArray();
+        m_server.requests.append({url, auth, op == PostOperation ? "POST" : "GET", body});
+        const auto response = m_server.bodyHandler ? m_server.bodyHandler(url, auth, body)
+            : m_server.handler ? m_server.handler(url, auth)
+                               : FakeGmailServer::Response{404, "{}"};
+        return new FixtureReply(request, response, this);
+    }
+
+private:
+    FakeGmailServer &m_server;
 };

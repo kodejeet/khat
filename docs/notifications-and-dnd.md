@@ -23,9 +23,10 @@ Verified on Ubuntu 26.04.1 LTS with GNOME Shell 50.1 on 2026-10-26.
   `https://mail.google.com/mail/?authuser=<account>#inbox/<message-id>`.
   URLs are restricted to `https://mail.google.com` before opening. If account
   information is unavailable, the generic `/mail/u/0/` URL is used.
-- Delivery failures are exposed as `notificationFailed`/`failed` signals. The
-  dispatcher still marks a message as notified once the notification server
-  accepts the call, preserving at-most-once behavior across crashes.
+- The dispatcher marks delivery when the desktop returns a notification
+  ID. It can retry definite failures twice while running. A timeout stays
+  unconfirmed and is never retried automatically. Clicking or closing a
+  notification removes its URL. A service restart clears stale URLs.
 
 Server capabilities observed with `gdbus`:
 

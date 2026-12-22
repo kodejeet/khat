@@ -71,7 +71,7 @@ void TestScheduler::successSchedulesIntervalAndManualRefresh()
         return FakeGmailServer::Response{200, QByteArrayLiteral("{\"messages\":[]}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService sync(&db, &network);
     sync.setApiBaseUrl(server.apiBaseUrl());
     SyncScheduler scheduler(&sync);
@@ -130,7 +130,7 @@ void TestScheduler::failureUsesBackoffAndSuccessResets()
         return FakeGmailServer::Response{200, QByteArrayLiteral("{\"messages\":[]}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService sync(&db, &network);
     sync.setApiBaseUrl(server.apiBaseUrl());
     SyncScheduler scheduler(&sync);
@@ -197,7 +197,7 @@ void TestScheduler::multipleAccountsWaitForAll()
         return FakeGmailServer::Response{200, QByteArrayLiteral("{\"messages\":[]}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService sync(&db, &network);
     sync.setApiBaseUrl(server.apiBaseUrl());
     SyncScheduler scheduler(&sync);

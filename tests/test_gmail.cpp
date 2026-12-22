@@ -92,7 +92,7 @@ void TestGmail::listPageParsing()
                           QStringLiteral("page-2"))};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     GmailClient client(&network);
     client.setAccessToken(QStringLiteral("test-token"));
     client.setApiBaseUrl(server.apiBaseUrl());
@@ -129,7 +129,7 @@ void TestGmail::messageMetadataParsing()
                               QStringLiteral("Hello"), QStringLiteral("Short preview"))};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     GmailClient client(&network);
     client.setAccessToken(QStringLiteral("test-token"));
     client.setApiBaseUrl(server.apiBaseUrl());
@@ -196,7 +196,7 @@ void TestGmail::errorClassification()
         return FakeGmailServer::Response{status, body};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     GmailClient client(&network);
     client.setAccessToken(QStringLiteral("test-token"));
     client.setApiBaseUrl(server.apiBaseUrl());
@@ -218,7 +218,7 @@ void TestGmail::malformedJsonRejected()
         return FakeGmailServer::Response{200, QByteArrayLiteral("{not json")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     GmailClient client(&network);
     client.setAccessToken(QStringLiteral("test-token"));
     client.setApiBaseUrl(server.apiBaseUrl());
@@ -237,7 +237,7 @@ void TestGmail::networkFailureClassified()
     const QUrl base = server.apiBaseUrl();
     server.close();
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     GmailClient client(&network);
     client.setAccessToken(QStringLiteral("test-token"));
     client.setApiBaseUrl(base);
@@ -256,7 +256,7 @@ void TestGmail::noTokenDoesNotRequest()
     FakeGmailServer server;
     QVERIFY(server.start());
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     GmailClient client(&network);
     client.setApiBaseUrl(server.apiBaseUrl());
     QSignalSpy errorSpy(&client, &GmailClient::requestFailed);

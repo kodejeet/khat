@@ -17,6 +17,7 @@ public:
                                             QObject *parent = nullptr);
     ~FreedesktopNotificationBackend() override;
 
+    bool asynchronous() const override { return true; }
     bool notify(const NotificationContent &content, QString *error = nullptr) override;
 
 signals:
@@ -33,5 +34,6 @@ private:
     QString m_serviceName = QStringLiteral("org.freedesktop.Notifications");
     QString m_objectPath = QStringLiteral("/org/freedesktop/Notifications");
     QHash<uint, QString> m_urls;
+    quint64 m_generation = 0;
     bool m_autoStartService = true;
 };

@@ -19,6 +19,9 @@ class TestSync : public QObject
     Q_OBJECT
 
 private slots:
+    void largeHistoryAndMalformedPages();
+    void cancelBeforeReply();
+    void metadataBatchesRecoverFromFailure();
     void baselineThenNewMessageAndDedupe();
     void categoryFilteringAndUpdatesToggle();
     void paginationAndMultipleAccounts();
@@ -151,7 +154,7 @@ void TestSync::baselineThenNewMessageAndDedupe()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService service(&db, &network);
     service.setApiBaseUrl(server.apiBaseUrl());
 
@@ -256,7 +259,7 @@ void TestSync::categoryFilteringAndUpdatesToggle()
         return FakeGmailServer::Response{200, metadataBody(id, labels.value(id))};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService service(&db, &network);
     service.setApiBaseUrl(server.apiBaseUrl());
 
@@ -337,7 +340,7 @@ void TestSync::paginationAndMultipleAccounts()
             200, metadataBody(id, {QStringLiteral("INBOX")})};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService service(&db, &network);
     service.setApiBaseUrl(server.apiBaseUrl());
 
@@ -415,7 +418,7 @@ void TestSync::listErrorUpdatesStatus()
             401, QByteArrayLiteral("{\"error\":{\"code\":401}}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService service(&db, &network);
     service.setApiBaseUrl(server.apiBaseUrl());
     QSignalSpy finished(&service, &SyncService::syncFinished);
@@ -456,7 +459,7 @@ void TestSync::metadataNotFoundIsSkipped()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService service(&db, &network);
     service.setApiBaseUrl(server.apiBaseUrl());
     QSignalSpy finished(&service, &SyncService::syncFinished);
@@ -490,7 +493,7 @@ void TestSync::overlappingSyncRejected()
         return FakeGmailServer::Response{200, listBody({})};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService service(&db, &network);
     service.setApiBaseUrl(server.apiBaseUrl());
 
@@ -556,7 +559,7 @@ void TestSync::historyCursorDeliversNewMessagesWithoutFullListing()
                                          metadataBody(id, {QStringLiteral("INBOX")})};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService service(&db, &network);
     service.setApiBaseUrl(server.apiBaseUrl());
 
@@ -660,7 +663,7 @@ void TestSync::expiredHistoryCursorFallsBackToListing()
                                          metadataBody(id, {QStringLiteral("INBOX")})};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService service(&db, &network);
     service.setApiBaseUrl(server.apiBaseUrl());
 
@@ -684,7 +687,9 @@ void TestSync::expiredHistoryCursorFallsBackToListing()
 
     QCOMPARE(historyCalls, 1);
     QCOMPARE(listCalls, 1);
-    // history probe (404), listing, two metadata fetches, profile cursor read.
+    // Anchor before listing, never after delivery.
+    QVERIFY(server.requests.at(1).url.path().endsWith("/profile"));
+    QVERIFY(server.requests.at(2).url.path().endsWith("/messages"));
     QCOMPARE(server.requests.size(), 5);
     QCOMPARE(server.syncRequestCount(), 4);
 
@@ -692,6 +697,109 @@ void TestSync::expiredHistoryCursorFallsBackToListing()
     QVERIFY2(db.accountState(QStringLiteral("acct"), &state, &error), qPrintable(error));
     QCOMPARE(state.historyId, 700);
     QVERIFY(state.baselineDone);
+}
+
+void TestSync::metadataBatchesRecoverFromFailure()
+{
+    QTemporaryDir dir;
+    StateDatabase db(dir.filePath("state.db"));
+    QVERIFY(db.open());
+    seedBaseline(db, "acct", "user@example.com");
+    QVERIFY(db.setAccountHistoryId("acct", 5));
+    FakeGmailServer server;
+    QVERIFY(server.start());
+    QStringList ids;
+    for (int i = 0; i < 70; ++i)
+        ids << QString::number(i);
+    bool fail = true;
+    server.handler = [&](const QUrl &url, const QByteArray &) -> FakeGmailServer::Response {
+        if (url.path().endsWith("/history"))
+            return {200, historyBody(ids, "9")};
+        const auto id = url.path().section('/', -1);
+        if (id == "33" && fail)
+            return {500, "{}"};
+        return {200, metadataBody(id, {"INBOX"})};
+    };
+    FixtureNetwork network(server);
+    SyncService service(&db, &network);
+    service.setApiBaseUrl(server.apiBaseUrl());
+    QSignalSpy finished(&service, &SyncService::syncFinished);
+    QSignalSpy messages(&service, &SyncService::newMessages);
+    const SyncAccountRequest request{"acct", "user@example.com", "fake"};
+    QVERIFY(service.syncAccount(request));
+    QVERIFY(finished.wait(10000));
+    QVERIFY(!finished.takeFirst()[0].value<SyncResult>().success);
+    AccountState state;
+    QVERIFY(db.accountState("acct", &state));
+    QCOMPARE(state.historyId, 5);
+    QCOMPARE(db.countSeenMessages("acct"), 32);
+    fail = false;
+    QVERIFY(service.syncAccount(request));
+    QVERIFY(finished.wait(10000));
+    QCOMPARE(finished.takeFirst()[0].value<SyncResult>().newMessageCount, 38);
+    QCOMPARE(messages.size(), 3);
+    QCOMPARE(db.countSeenMessages("acct"), 70);
+    QVERIFY(db.accountState("acct", &state));
+    QCOMPARE(state.historyId, 9);
+}
+
+void TestSync::cancelBeforeReply()
+{
+    QTemporaryDir dir;
+    StateDatabase db(dir.filePath("state.db"));
+    QVERIFY(db.open());
+    FakeGmailServer server;
+    QVERIFY(server.start());
+    FixtureNetwork network(server);
+    SyncService service(&db, &network);
+    service.setApiBaseUrl(server.apiBaseUrl());
+    QSignalSpy finished(&service, &SyncService::syncFinished);
+    QSignalSpy cancelled(&service, &SyncService::syncCancelled);
+    QVERIFY(service.syncAccount({"acct", "user@example.com", "fake"}));
+    service.cancelAccount("acct");
+    QVERIFY(db.deleteAccount("acct"));
+    QCoreApplication::processEvents();
+    QCOMPARE(service.activeSyncs(), 0);
+    QCOMPARE(cancelled.size(), 1);
+    QCOMPARE(finished.size(), 0);
+    QVERIFY(db.accountStates().isEmpty());
+}
+
+void TestSync::largeHistoryAndMalformedPages()
+{
+    QTemporaryDir dir;
+    StateDatabase db(dir.filePath("state.db"));
+    QVERIFY(db.open());
+    seedBaseline(db, "acct", "user@example.com");
+    QVERIFY(db.setAccountHistoryId("acct", 500));
+    FakeGmailServer server;
+    QVERIFY(server.start());
+    FixtureNetwork network(server);
+    SyncService service(&db, &network);
+    service.setApiBaseUrl(server.apiBaseUrl());
+    QSignalSpy finished(&service, &SyncService::syncFinished);
+    QByteArray body;
+    server.handler = [&](const QUrl &, const QByteArray &) {
+        return FakeGmailServer::Response{200, body};
+    };
+    const SyncAccountRequest request{"acct", "user@example.com", "fake"};
+    body = QByteArray(70000, ' ') + historyBody({}, "501");
+    QVERIFY(service.syncAccount(request));
+    QVERIFY(finished.wait(5000));
+    QVERIFY(finished.takeFirst()[0].value<SyncResult>().success);
+    const QList<QByteArray> invalid{
+        R"({"historyId":"502","history":[{"messagesAdded":[{}]}]})",
+        R"({"historyId":"502","nextPageToken":7})",
+        historyBody({}, "503", "loop"), "{}"};
+    for (const auto &page : invalid) {
+        body = page;
+        QVERIFY(service.syncAccount(request));
+        QVERIFY(finished.wait(5000));
+        QVERIFY(!finished.takeFirst()[0].value<SyncResult>().success);
+        AccountState state;
+        QVERIFY(db.accountState("acct", &state));
+        QCOMPARE(state.historyId, 501);
+    }
 }
 
 QTEST_GUILESS_MAIN(TestSync)

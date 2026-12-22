@@ -1,20 +1,17 @@
 #include "app/AppController.h"
+#include "app/SettingsProcess.h"
 #include "app/SingleInstance.h"
 #include "app/UnixSignalHandler.h"
 #include "config/AppPaths.h"
 
-#include <QApplication>
+#include <QCoreApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QIcon>
-#include <QLoggingCategory>
 #include <QLocalSocket>
-#include <QSessionManager>
-#include <QSize>
 #include <QTextStream>
 #include <QThread>
 
@@ -22,6 +19,7 @@
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -46,42 +44,6 @@ int fail(const QString &message)
     return 1;
 }
 
-QIcon applicationIcon()
-{
-    const QIcon themed = QIcon::fromTheme(QStringLiteral("khat"));
-    if (!themed.isNull()) {
-        return themed;
-    }
-
-    QIcon fallback;
-    for (const int size : {16, 24, 32, 48, 64, 128, 256, 512}) {
-        fallback.addFile(QStringLiteral(":/icons/khat-%1.png").arg(size),
-                         QSize(size, size));
-    }
-    return fallback;
-}
-
-// The xdg-desktop-portal app registry rejects the registration of further
-// instances whose application ID is already claimed, and Qt prints that
-// warning on every secondary launch. It is expected and harmless here.
-QtMessageHandler previousMessageHandler = nullptr;
-
-void messageFilter(QtMsgType type, const QMessageLogContext &context,
-                   const QString &message)
-{
-    if (message.contains(QStringLiteral("Failed to register with host portal"))) {
-        return;
-    }
-    if (previousMessageHandler) {
-        previousMessageHandler(type, context, message);
-    }
-}
-
-void installPortalNoiseFilter()
-{
-    previousMessageHandler = qInstallMessageHandler(&messageFilter);
-}
-
 bool runningUnderSystemdUnit()
 {
     return qEnvironmentVariableIsSet("INVOCATION_ID");
@@ -96,7 +58,8 @@ void confirmDetachedLaunch(qint64 pid)
     }
     ::signal(SIGPIPE, SIG_IGN);
     const QByteArray payload = QByteArrayLiteral("K") + QByteArray::number(pid) + '\n';
-    (void)::write(descriptor, payload.constData(), static_cast<size_t>(payload.size()));
+    while (::write(descriptor, payload.constData(), static_cast<size_t>(payload.size())) < 0
+           && errno == EINTR) {}
     ::close(descriptor);
     ::unsetenv(kReadinessFdEnv);
 }
@@ -108,7 +71,7 @@ void reportDetachedLaunchFailure()
         return;
     }
     ::signal(SIGPIPE, SIG_IGN);
-    (void)::write(descriptor, "E", 1);
+    while (::write(descriptor, "E", 1) < 0 && errno == EINTR) {}
     ::close(descriptor);
 }
 
@@ -120,9 +83,7 @@ enum class LaunchOutcome
 };
 
 // Launches a fully detached copy of khat and waits for its readiness
-// handshake, so the shell can print a meaningful confirmation. Re-executes
-// /proc/self/exe (instead of continuing in the forked process) so the daemon
-// starts with a clean Qt image.
+// handshake. Re-execute the binary so the daemon starts with a clean Qt image.
 LaunchOutcome launchDetachedBackground(const QString &socketPath, QString *message)
 {
     QLocalSocket probe;
@@ -147,6 +108,8 @@ LaunchOutcome launchDetachedBackground(const QString &socketPath, QString *messa
             *message = QStringLiteral("could not fork: %1")
                            .arg(QString::fromLocal8Bit(std::strerror(errno)));
         }
+        ::close(descriptors[0]);
+        ::close(descriptors[1]);
         return LaunchOutcome::Failed;
     }
     if (middle == 0) {
@@ -164,7 +127,9 @@ LaunchOutcome launchDetachedBackground(const QString &socketPath, QString *messa
                 }
             }
             if (descriptors[1] != 3) {
-                ::dup2(descriptors[1], 3);
+                if (::dup2(descriptors[1], 3) < 0)
+                    _exit(126);
+                ::close(descriptors[1]);
             }
             ::setenv(kReadinessFdEnv, "3", 1);
             // Execute the resolved binary (not /proc/self/exe: the kernel
@@ -185,11 +150,24 @@ LaunchOutcome launchDetachedBackground(const QString &socketPath, QString *messa
     }
 
     int status = 0;
-    ::waitpid(middle, &status, 0);
+    while (::waitpid(middle, &status, 0) < 0 && errno == EINTR) {}
     ::close(descriptors[1]);
     char payload[32] = {};
-    const ssize_t received = ::read(descriptors[0], payload, sizeof(payload) - 1);
+    // Never leave a launcher waiting indefinitely on a failed daemon startup.
+    pollfd ready{descriptors[0], POLLIN, 0};
+    const QDeadlineTimer deadline(10000);
+    int result;
+    do {
+        result = ::poll(&ready, 1, static_cast<int>(deadline.remainingTime()));
+    } while (result < 0 && errno == EINTR && !deadline.hasExpired());
+    const ssize_t received = result > 0
+        ? ::read(descriptors[0], payload, sizeof(payload) - 1) : -1;
     ::close(descriptors[0]);
+    if (result == 0) {
+        if (message)
+            *message = QStringLiteral("Timed out waiting for khat to start.");
+        return LaunchOutcome::Failed;
+    }
 
     if (received >= 2 && payload[0] == 'K') {
         payload[received] = '\0';
@@ -314,17 +292,10 @@ int stopKhat(const AppPaths &paths)
 
 int main(int argc, char *argv[])
 {
-    installPortalNoiseFilter();
-
-    QApplication app(argc, argv);
+    QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("khat"));
     QCoreApplication::setApplicationVersion(QStringLiteral(KHAT_VERSION));
     QCoreApplication::setOrganizationName(QStringLiteral("khat"));
-    QGuiApplication::setApplicationDisplayName(QStringLiteral("khat"));
-    QGuiApplication::setDesktopFileName(QStringLiteral("khat"));
-    QApplication::setQuitOnLastWindowClosed(false);
-    app.setWindowIcon(applicationIcon());
-
     QCommandLineParser parser;
     parser.setApplicationDescription(
         QStringLiteral("khat: minimal native Gmail notifications for GNOME"));
@@ -334,6 +305,9 @@ int main(int argc, char *argv[])
     QCommandLineOption settingsOption(
         {QStringLiteral("s"), QStringLiteral("settings")},
         QStringLiteral("Open the settings window (default)."));
+    QCommandLineOption closeSettingsOption(
+        QStringLiteral("close-settings"),
+        QStringLiteral("Close Settings and keep checking mail in the background."));
     QCommandLineOption backgroundOption(
         {QStringLiteral("b"), QStringLiteral("background")},
         QStringLiteral("Run without a window: detached from the terminal unless "
@@ -343,20 +317,19 @@ int main(int argc, char *argv[])
         QStringLiteral("Ask a running instance to check for mail immediately."));
     QCommandLineOption exitOption(
         {QStringLiteral("e"), QStringLiteral("exit")},
-        QStringLiteral("Stop all running khat instances (same sequence as Ctrl+Q; "
-                       "stray processes are terminated as a fallback)."));
+        QStringLiteral("Stop the mail checker and close Settings."));
     QCommandLineOption foregroundOption(
         {QStringLiteral("f"), QStringLiteral("foreground")},
         QStringLiteral("With --background: do not detach (this is how the systemd "
                        "unit runs khat)."));
-    parser.addOptions({settingsOption, backgroundOption, checkNowOption, exitOption,
-                       foregroundOption});
+    parser.addOptions({settingsOption, closeSettingsOption, backgroundOption,
+                       checkNowOption, exitOption, foregroundOption});
     parser.process(app);
 
     const int selectedModes = parser.isSet(settingsOption) + parser.isSet(backgroundOption)
-        + parser.isSet(checkNowOption) + parser.isSet(exitOption);
+        + parser.isSet(checkNowOption) + parser.isSet(exitOption) + parser.isSet(closeSettingsOption);
     if (selectedModes > 1) {
-        return fail(QStringLiteral("--settings, --background, --check-now, and --exit "
+        return fail(QStringLiteral("--settings, --close-settings, --background, --check-now, and --exit "
                                    "are mutually exclusive."));
     }
     if (parser.isSet(foregroundOption) && !parser.isSet(backgroundOption)) {
@@ -378,75 +351,53 @@ int main(int argc, char *argv[])
         return stopKhat(paths);
     }
 
-    // A manual --background launch detaches so the terminal prompt returns.
-    // A systemd unit runs khat as its own main process (no detach), and the
-    // detached child itself must not re-exec a third time.
     SingleInstance instance(paths.runtimeDir);
-    if (mode == RunMode::Background && !parser.isSet(foregroundOption)
-        && !runningUnderSystemdUnit()
-        && !qEnvironmentVariableIsSet(kReadinessFdEnv)) {
-        QString detachMessage;
-        const LaunchOutcome outcome =
-            launchDetachedBackground(instance.socketPath(), &detachMessage);
-        switch (outcome) {
-        case LaunchOutcome::Started:
-            QTextStream(stdout) << detachMessage << '\n';
+    if (parser.isSet(closeSettingsOption)) {
+        // Closing a window must never start a new daemon.
+        if (!QFileInfo::exists(instance.socketPath()))
             return 0;
-        case LaunchOutcome::AlreadyRunning: {
-            // Someone already serves the socket; let it introduce itself.
-            QString response;
-            QString sendError;
-            if (instance.sendCommand(QStringLiteral("ping"), &response, &sendError)
-                && !response.isEmpty()) {
-                QTextStream(stdout) << response << '\n';
-            } else {
-                QTextStream(stdout) << "khat is already running. Stop it with: "
-                                       "khat --exit"
-                                    << '\n';
-            }
-            return 0;
-        }
-        case LaunchOutcome::Failed:
-            return fail(detachMessage);
-        }
+        QString error;
+        return instance.sendCommand(QStringLiteral("close-settings"), nullptr, &error)
+            ? 0 : fail(error);
     }
 
-    QString instanceError;
-    if (!instance.acquire(&instanceError)) {
-        QString command;
-        switch (mode) {
-        case RunMode::Settings:
+    // Only a background invocation may become the resident mail checker.
+    // A desktop launch always forwards its request and exits, even at cold start.
+    const bool client = mode == RunMode::Settings || mode == RunMode::CheckNow;
+    const bool detach = !parser.isSet(foregroundOption) && !runningUnderSystemdUnit()
+        && !qEnvironmentVariableIsSet(kReadinessFdEnv);
+    if (client || detach) {
+        QString launchMessage;
+        const auto outcome = launchDetachedBackground(instance.socketPath(), &launchMessage);
+        if (outcome == LaunchOutcome::Failed && !QFileInfo::exists(instance.socketPath()))
+            return fail(launchMessage);
+        if (!client && outcome == LaunchOutcome::Started) {
+            QTextStream(stdout) << launchMessage << '\n';
+            return 0;
+        }
+        QString command = QStringLiteral("ping");
+        if (mode == RunMode::Settings)
             command = QStringLiteral("show-settings");
-            break;
-        case RunMode::CheckNow:
+        else if (mode == RunMode::CheckNow)
             command = QStringLiteral("check-now");
-            break;
-        case RunMode::Background:
-            // A second background launch is a no-op if the primary is healthy.
-            command = QStringLiteral("ping");
-            break;
-        case RunMode::Exit:
-            break; // handled above
-        }
-
-        QString response;
-        QString sendError;
-        if (!instance.sendCommand(command, &response, &sendError)) {
-            if (!instanceError.isEmpty()
-                && instanceError != QStringLiteral("Another khat instance is already "
-                                                   "running.")) {
-                return fail(instanceError + QStringLiteral(" ") + sendError);
-            }
-            return fail(sendError);
-        }
-        if (!response.isEmpty()) {
+        QString response, error;
+        if (!instance.sendCommand(command, &response, &error))
+            return fail(error);
+        if (!response.isEmpty())
             QTextStream(stdout) << response << '\n';
-        }
         return 0;
     }
 
-    // The detached child reports readiness to its launcher, if there is one.
-    confirmDetachedLaunch(app.applicationPid());
+    QString instanceError;
+    if (!instance.acquire(&instanceError, QFileInfo(paths.stateFile).absolutePath())) {
+        // Simultaneous starts have one winner. The others report its PID.
+        QString response, error;
+        if (!instance.sendCommand(QStringLiteral("ping"), &response, &error))
+            return fail(instanceError + QStringLiteral(" ") + error);
+        QTextStream(stdout) << response << '\n';
+        return 0;
+    }
+
     // Local-socket writes must not kill the daemon when a reader vanished.
     ::signal(SIGPIPE, SIG_IGN);
 
@@ -462,13 +413,15 @@ int main(int argc, char *argv[])
 
     QString initializationError;
     if (!controller.initialize(&initializationError)) {
+        reportDetachedLaunchFailure();
         return fail(initializationError);
     }
 
+    SettingsProcess settings(&controller);
     instance.setCommandHandler(
-        [&controller](const QString &command, QString *message) {
+        [&controller, &settings](const QString &command, QString *message) {
             if (command == QStringLiteral("show-settings")) {
-                if (!controller.showSettings()) {
+                if (!settings.open()) {
                     if (message) {
                         *message = QStringLiteral("The settings window is unavailable.");
                     }
@@ -477,6 +430,10 @@ int main(int argc, char *argv[])
                 if (message) {
                     *message = QStringLiteral("Settings opened.");
                 }
+                return true;
+            }
+            if (command == QStringLiteral("close-settings")) {
+                settings.close();
                 return true;
             }
             if (command == QStringLiteral("check-now")) {
@@ -489,13 +446,13 @@ int main(int argc, char *argv[])
                 // Exactly the Ctrl+Q/SIGTERM sequence: regular shutdown,
                 // then leave the event loop.
                 controller.shutdown();
-                qGuiApp->quit();
+                qApp->quit();
                 return true;
             }
             if (command == QStringLiteral("ping")) {
                 if (message) {
                     *message = QStringLiteral("khat is already running (PID %1).")
-                                   .arg(qGuiApp->applicationPid());
+                                   .arg(qApp->applicationPid());
                 }
                 return true;
             }
@@ -513,24 +470,7 @@ int main(int argc, char *argv[])
                      });
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &controller,
                      &AppController::shutdown);
-    QObject::connect(&app, &QGuiApplication::commitDataRequest, &app,
-                     [&controller](QSessionManager &) { controller.shutdown(); });
-    QObject::connect(&app, &QGuiApplication::saveStateRequest, &app,
-                     [&controller](QSessionManager &) { controller.shutdown(); });
-
-    if (mode == RunMode::Settings) {
-        if (!controller.showSettings()) {
-            return fail(QStringLiteral("The settings window could not be opened."));
-        }
-    } else if (mode == RunMode::CheckNow) {
-        QString message;
-        if (!controller.checkNow(&message)) {
-            return fail(message);
-        }
-        if (!message.isEmpty()) {
-            QTextStream(stdout) << message << '\n';
-        }
-    }
+    confirmDetachedLaunch(app.applicationPid());
 
     return app.exec();
 }

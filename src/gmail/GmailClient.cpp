@@ -9,13 +9,20 @@
 
 namespace {
 constexpr int kMaxErrorBodyBytes = 64 * 1024;
+constexpr int kMaxPageBytes = 8 * 1024 * 1024;
+
+bool validPageToken(const QJsonObject &root)
+{
+    const auto token = root.value(QStringLiteral("nextPageToken"));
+    return token.isUndefined() || (token.isString() && token.toString().size() <= 4096);
+}
 
 // Gmail serializes int64 fields (internalDate, historyId) as JSON strings but
 // also tolerates numeric fields; accept both.
 qint64 parseIntegerField(const QJsonValue &value)
 {
     if (value.isDouble()) {
-        return static_cast<qint64>(value.toDouble());
+        return value.toInteger();
     }
     if (value.isString()) {
         return value.toString().toLongLong();
@@ -105,6 +112,33 @@ QNetworkRequest GmailClient::makeRequest(const QUrl &url) const
     return request;
 }
 
+QNetworkReply *GmailClient::get(const QUrl &url)
+{
+    auto *reply = m_network->get(makeRequest(url));
+    m_reply = reply;
+    // Leave successful JSON intact. Abort oversized replies instead of
+    // silently parsing a prefix or buffering an unlimited response.
+    reply->setReadBufferSize(kMaxPageBytes + 1);
+    connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const int limit = status >= 400 ? kMaxErrorBodyBytes : kMaxPageBytes;
+        if (reply->bytesAvailable() > limit)
+            reply->abort();
+    });
+    return reply;
+}
+
+void GmailClient::cancel()
+{
+    if (auto *reply = m_reply.data()) {
+        reply->disconnect(this);
+        if (!reply->isFinished())
+            reply->abort();
+        reply->deleteLater();
+        m_reply.clear();
+    }
+}
+
 void GmailClient::listMessages(const QString &query, int maxResults,
                                const QString &pageToken)
 {
@@ -120,14 +154,13 @@ void GmailClient::listMessages(const QString &query, int maxResults,
     urlQuery.addQueryItem(QStringLiteral("maxResults"),
                           QString::number(qBound(1, maxResults, 500)));
     urlQuery.addQueryItem(QStringLiteral("fields"),
-                          QStringLiteral("messages(id,threadId),nextPageToken,"
-                                         "resultSizeEstimate"));
+                          QStringLiteral("messages(id),nextPageToken"));
     if (!pageToken.isEmpty()) {
         urlQuery.addQueryItem(QStringLiteral("pageToken"), pageToken);
     }
     url.setQuery(urlQuery);
 
-    QNetworkReply *reply = m_network->get(makeRequest(url));
+    QNetworkReply *reply = get(url);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         handleListReply(reply);
         reply->deleteLater();
@@ -149,11 +182,11 @@ void GmailClient::fetchMessage(const QString &messageId)
     urlQuery.addQueryItem(QStringLiteral("metadataHeaders"), QStringLiteral("From"));
     urlQuery.addQueryItem(QStringLiteral("metadataHeaders"), QStringLiteral("Subject"));
     urlQuery.addQueryItem(QStringLiteral("fields"),
-                          QStringLiteral("id,threadId,internalDate,labelIds,snippet,"
+                          QStringLiteral("id,internalDate,labelIds,snippet,"
                                          "payload/headers"));
     url.setQuery(urlQuery);
 
-    QNetworkReply *reply = m_network->get(makeRequest(url));
+    QNetworkReply *reply = get(url);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         handleMessageReply(reply);
         reply->deleteLater();
@@ -182,13 +215,13 @@ void GmailClient::listHistory(qint64 startHistoryId, int maxResults, const QStri
                           QString::number(qBound(1, maxResults, 500)));
     urlQuery.addQueryItem(
         QStringLiteral("fields"),
-        QStringLiteral("historyId,nextPageToken,history(messagesAdded(message(id,threadId)))"));
+        QStringLiteral("historyId,nextPageToken,history(messagesAdded(message(id)))"));
     if (!pageToken.isEmpty()) {
         urlQuery.addQueryItem(QStringLiteral("pageToken"), pageToken);
     }
     url.setQuery(urlQuery);
 
-    QNetworkReply *reply = m_network->get(makeRequest(url));
+    QNetworkReply *reply = get(url);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         handleHistoryReply(reply);
         reply->deleteLater();
@@ -209,7 +242,7 @@ void GmailClient::fetchProfile()
                           QStringLiteral("emailAddress,historyId"));
     url.setQuery(urlQuery);
 
-    QNetworkReply *reply = m_network->get(makeRequest(url));
+    QNetworkReply *reply = get(url);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         handleProfileReply(reply);
         reply->deleteLater();
@@ -288,7 +321,7 @@ GmailError GmailClient::errorFromReply(QNetworkReply *reply, const QByteArray &b
 
 void GmailClient::handleHistoryReply(QNetworkReply *reply)
 {
-    const QByteArray body = reply->readAll().left(kMaxErrorBodyBytes);
+    const QByteArray body = reply->readAll();
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 
     if (reply->error() != QNetworkReply::NoError || status < 200 || status > 299) {
@@ -308,6 +341,11 @@ void GmailClient::handleHistoryReply(QNetworkReply *reply)
     GmailHistoryPage page;
     page.historyId = parseIntegerField(root.value(QStringLiteral("historyId")));
 
+    if (page.historyId <= 0 || !validPageToken(root)) {
+        emit requestFailed({GmailErrorKind::InvalidResponse, status, 0,
+                            QStringLiteral("Invalid Gmail history cursor or page token.")});
+        return;
+    }
     const QJsonValue historyValue = root.value(QStringLiteral("history"));
     if (!historyValue.isUndefined()) {
         if (!historyValue.isArray()) {
@@ -318,17 +356,22 @@ void GmailClient::handleHistoryReply(QNetworkReply *reply)
         }
         QSet<QString> seenIds;
         for (const QJsonValue &entryValue : historyValue.toArray()) {
-            const QJsonArray added =
-                entryValue.toObject().value(QStringLiteral("messagesAdded")).toArray();
+            const auto events = entryValue.toObject().value(QStringLiteral("messagesAdded"));
+            if (!entryValue.isObject() || (!events.isUndefined() && !events.isArray())) {
+                emit requestFailed({GmailErrorKind::InvalidResponse, status, 0,
+                                    QStringLiteral("Malformed Gmail history event.")});
+                return;
+            }
+            const QJsonArray added = events.toArray();
             for (const QJsonValue &addedValue : added) {
                 const QJsonObject message =
                     addedValue.toObject().value(QStringLiteral("message")).toObject();
                 MessageSummary summary;
                 summary.id = message.value(QStringLiteral("id")).toString();
                 if (summary.id.isEmpty()) {
-                    // Gmail can report structural events without a usable
-                    // message; the metadata phase is what matters here.
-                    continue;
+                    emit requestFailed({GmailErrorKind::InvalidResponse, status, 0,
+                                        QStringLiteral("Missing Gmail history message ID.")});
+                    return;
                 }
                 summary.threadId = message.value(QStringLiteral("threadId")).toString();
                 summary.labelIds = QStringList();
@@ -352,7 +395,7 @@ void GmailClient::handleHistoryReply(QNetworkReply *reply)
 
 void GmailClient::handleListReply(QNetworkReply *reply)
 {
-    const QByteArray body = reply->readAll().left(kMaxErrorBodyBytes);
+    const QByteArray body = reply->readAll();
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 
     if (reply->error() != QNetworkReply::NoError || status < 200 || status > 299) {
@@ -369,6 +412,11 @@ void GmailClient::handleListReply(QNetworkReply *reply)
     }
 
     const QJsonObject root = document.object();
+    if (!validPageToken(root)) {
+        emit requestFailed({GmailErrorKind::InvalidResponse, status, 0,
+                            QStringLiteral("Invalid Gmail listing page token.")});
+        return;
+    }
     GmailListPage page;
     const QJsonValue messagesValue = root.value(QStringLiteral("messages"));
     if (!messagesValue.isUndefined()) {
@@ -401,7 +449,7 @@ void GmailClient::handleListReply(QNetworkReply *reply)
 
 void GmailClient::handleMessageReply(QNetworkReply *reply)
 {
-    const QByteArray body = reply->readAll().left(kMaxErrorBodyBytes);
+    const QByteArray body = reply->readAll();
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 
     if (reply->error() != QNetworkReply::NoError || status < 200 || status > 299) {
@@ -450,7 +498,7 @@ void GmailClient::handleMessageReply(QNetworkReply *reply)
 
 void GmailClient::handleProfileReply(QNetworkReply *reply)
 {
-    const QByteArray body = reply->readAll().left(kMaxErrorBodyBytes);
+    const QByteArray body = reply->readAll();
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 
     if (reply->error() != QNetworkReply::NoError || status < 200 || status > 299) {

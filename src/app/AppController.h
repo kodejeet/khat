@@ -20,7 +20,6 @@ class NotificationDispatcher;
 class NotificationService;
 class OAuthManager;
 class PowerMonitor;
-class SettingsWindow;
 
 struct AppControllerOptions
 {
@@ -28,6 +27,7 @@ struct AppControllerOptions
     QUrl gmailApiBaseUrl =
         QUrl(QStringLiteral("https://gmail.googleapis.com/gmail/v1"));
     bool subscribeToSleep = true;
+    std::shared_ptr<QNetworkAccessManager> syncNetwork; // Optional test transport.
 };
 
 // Owns the long-lived background application stack. The settings window is
@@ -53,7 +53,8 @@ public:
     // Rebuilds account requests after authorization/token changes.
     void reloadAccounts();
 
-    bool showSettings();
+    QJsonObject settingsSnapshot();
+    void handleSettingsCommand(const QJsonObject &command);
     bool checkNow(QString *message = nullptr);
 
     bool isSuspended() const { return m_suspended; }
@@ -71,13 +72,14 @@ public:
     ConnectivityMonitor *connectivityMonitor() { return &m_connectivity; }
     SyncScheduler *scheduler() { return &m_scheduler; }
     OAuthManager *oauthManager() const { return m_oauthManager.get(); }
-    SettingsWindow *settingsWindow() const { return m_settingsWindow; }
 
 public slots:
     void suspend();
     void resume();
 
 signals:
+    void stopping();
+    void settingsChanged();
     void addAccountRequested();
     void reauthorizeAccountRequested(const QString &accountId);
     void accountRemoved(const QString &accountId);
@@ -111,15 +113,16 @@ private:
     std::unique_ptr<NotificationService> m_notificationService;
     std::unique_ptr<NotificationDispatcher> m_dispatcher;
     std::unique_ptr<PowerMonitor> m_powerMonitor;
-    SettingsWindow *m_settingsWindow = nullptr;
     QList<SyncAccountRequest> m_accountRequests;
     QString m_accountMessage;
+    QString m_notificationError;
     bool m_accountMessageIsError = false;
     int m_accountsAwaitingAuthorization = 0;
     bool m_initialized = false;
     bool m_suspended = false;
     bool m_checkAfterCurrent = false;
-    bool m_checkAfterInitialLoad = false;
+    QSet<QString> m_refreshPending;
+    QSet<QString> m_retriedUnauthorized;
     bool m_oauthConnected = false;
     bool m_oauthInitialLoadPending = false;
 };

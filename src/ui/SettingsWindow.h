@@ -2,54 +2,41 @@
 
 #include "config/AppConfig.h"
 
+#include <QJsonObject>
 #include <QWidget>
 
 #include <functional>
 
-class ConfigStore;
-class ConnectivityMonitor;
 class QCheckBox;
 class QLabel;
 class QPushButton;
 class QSpinBox;
 class QTreeWidget;
-class StateDatabase;
-class SyncScheduler;
 
 class SettingsWindow : public QWidget
 {
     Q_OBJECT
 
 public:
-    explicit SettingsWindow(ConfigStore *config, StateDatabase *state,
-                            QWidget *parent = nullptr);
-
-    // Optional live objects. Without them the status tab shows "Not running"
-    // and "Unknown" rather than failing.
-    void setScheduler(SyncScheduler *scheduler);
-    void setConnectivityMonitor(ConnectivityMonitor *monitor);
+    explicit SettingsWindow(QWidget *parent = nullptr);
 
     // Test seam; the default asks the user with QMessageBox.
     void setRemovalConfirmation(std::function<bool(const QString &accountEmail)> handler);
 
-    // Authorization progress is controlled by the application controller.
-    void setAuthorizationBusy(bool busy);
-    void setAccountMessage(const QString &message, bool error = false);
-
-    void refresh();
+    bool applySnapshot(const QJsonObject &snapshot);
 
 signals:
-    void configurationChanged(const AppConfig &config);
+    void commandRequested(const QJsonObject &command);
     void addAccountRequested();
     void reauthorizeAccountRequested(const QString &accountId);
-    void accountRemoved(const QString &accountId);
 
-    // Emitted for the standard application quit shortcut (Ctrl+Q).
-    void quitRequested();
+    void closed();
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private slots:
     void saveNotificationSettings();
-    void refreshAccounts();
     void refreshStatus();
     void updateAccountButtons();
     void removeSelectedAccount();
@@ -57,23 +44,17 @@ private slots:
     void updateIntervalHint();
 
 private:
+    void setAuthorizationBusy(bool busy);
+    void setAccountMessage(const QString &message, bool error);
     void buildUi();
-    void installQuitShortcut();
+    void installCloseShortcut();
     void populateNotifications();
     void populateAccounts();
     QString selectedAccountId() const;
 
-    ConfigStore *m_config;
-    StateDatabase *m_state;
-    SyncScheduler *m_scheduler = nullptr;
-    ConnectivityMonitor *m_connectivity = nullptr;
+    QJsonObject m_snapshot;
+    AppConfig m_remoteConfig;
     std::function<bool(const QString &accountEmail)> m_confirmRemoval;
-    QMetaObject::Connection m_scheduleConnection;
-    QMetaObject::Connection m_runningConnection;
-    QMetaObject::Connection m_checkStartedConnection;
-    QMetaObject::Connection m_checkFinishedConnection;
-    QMetaObject::Connection m_connectivityConnection;
-
     QTreeWidget *m_accounts = nullptr;
     QPushButton *m_addAccount = nullptr;
     QPushButton *m_reauthorize = nullptr;
@@ -92,6 +73,5 @@ private:
     QLabel *m_nextCheck = nullptr;
     QLabel *m_connection = nullptr;
     QLabel *m_lastError = nullptr;
-    QLabel *m_statusMessage = nullptr;
     QPushButton *m_checkNow = nullptr;
 };

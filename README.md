@@ -20,15 +20,15 @@ instead of waiting for the search index to catch up.</p>
 </p>
 
 <p align="center">
-  <a href="https://github.com/kodejeet/khat/releases"><img src="https://img.shields.io/github/v/release/kodejeet/khat" alt="Release: v0.1.0"></a>
+  <a href="https://github.com/kodejeet/khat/releases"><img src="https://img.shields.io/github/v/release/kodejeet/khat" alt="Release: v0.1.1"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/platform-Linux%20GNOME-blue.svg" alt="Platform: Linux GNOME">
   <img src="https://img.shields.io/badge/Qt-6.5%2B-41CD52.svg" alt="Qt 6.5 or newer">
   <img src="https://img.shields.io/badge/Ubuntu-24.10%2B-E95420.svg" alt="Ubuntu 24.10 or newer">
 </p>
 
-- **Small and native** — one C++/Qt 6 binary; no browser processes, no Electron,
-  roughly 34 MiB idle RSS
+- **Small and native** — a C++/Qt 6 background process with a separate
+  Settings window that loads only when opened
 - **Low-frequency, but instant on demand** — background checks default to every
   3 hours (configurable 5 min – 24 h), and a manual check is immediate because
   khat reads Gmail's change feed instead of waiting for search indexing
@@ -120,13 +120,16 @@ detail: [docs/google-oauth-setup.md](docs/google-oauth-setup.md).
 ## Usage
 
 ```sh
-khat --settings     # open the settings window (safe to close; polling continues)
+khat --settings       # open or focus the single Settings window
+khat --close-settings # close only the window and keep checking mail
 khat --background   # run as the background notifier (detaches; systemd unit uses --foreground)
 khat --check-now    # tell a running instance to check and notify immediately
 khat --exit         # stop all khat instances of the current user
 ```
 
-Only one instance runs at a time; a second launch forwards to the first.
+One `khat` process checks mail for all accounts. Opening Settings starts one
+`khat-settings` process. Reopening focuses it. Closing the window, Ctrl+Q
+and Ctrl+W leave the mail checker running. Use `khat --exit` to stop both.
 
 ## Documentation
 

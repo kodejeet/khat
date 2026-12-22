@@ -22,6 +22,9 @@ add_khat_test(test-app-controller test_app_controller.cpp)
 add_khat_test(test-single-instance test_single_instance.cpp)
 add_khat_test(test-unix-signal test_unix_signal.cpp)
 add_khat_test(test-icon-assets test_icon_assets.cpp)
+target_link_libraries(test-settings-window PRIVATE khat_ui)
+target_link_libraries(test-app-controller PRIVATE khat_ui)
+target_link_libraries(test-icon-assets PRIVATE Qt6::Widgets)
 target_compile_definitions(test-icon-assets PRIVATE
     KHAT_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
 )
@@ -54,3 +57,12 @@ if(DBUS_RUN_SESSION)
 else()
     message(STATUS "dbus-run-session not found; skipping D-Bus tests")
 endif()
+
+# Kept separate from CTest: measurements are machine dependent.
+qt_add_executable(khat-benchmark benchmark.cpp)
+target_link_libraries(khat-benchmark PRIVATE khat_core)
+
+add_khat_test(test-settings-process test_settings_process.cpp)
+add_dependencies(test-settings-process khat-settings)
+set_target_properties(test-settings-process PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")

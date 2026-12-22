@@ -16,6 +16,7 @@
 #
 # What gets installed (per user):
 #   $PREFIX/bin/khat
+#   $PREFIX/bin/khat-settings
 #   $PREFIX/share/applications/khat.desktop
 #   $PREFIX/share/systemd/user/khat.service
 #   $PREFIX/share/icons/hicolor/<size>x<size>/apps/khat.png
@@ -65,7 +66,7 @@ if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
 fi
 
 if [ -z "$SOURCE_DIR" ]; then
-    TMPDIR_INSTALL="$(mktemp -d "${TMPDIR:-/tmp/opencode}/khat-install.XXXXXX")"
+    TMPDIR_INSTALL="$(mktemp -d "${TMPDIR:-/tmp}/khat-install.XXXXXX")"
     trap 'rm -rf "$TMPDIR_INSTALL"' EXIT
     log "Downloading source from $REPO_URL"
     mkdir -p "$TMPDIR_INSTALL/src"
@@ -89,7 +90,10 @@ if ! command -v g++ >/dev/null 2>&1 && ! command -v clang++ >/dev/null 2>&1; the
     exit 1
 fi
 
-JOBS="$(nproc 2>/dev/null || echo 2)"
+JOBS="${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc 2>/dev/null || echo 2)}"
+if [ -z "${CMAKE_BUILD_PARALLEL_LEVEL:-}" ] && [ "$JOBS" -gt 4 ]; then
+    JOBS=4
+fi
 
 # ---------------------------------------------------------------------------
 # 3. Configure, build, install. A missing Qt 6 turns into a package hint.
@@ -110,7 +114,7 @@ log "Building khat"
 cmake --build "$BUILD_DIR" --parallel "$JOBS"
 
 log "Installing to $PREFIX"
-cmake --install "$BUILD_DIR"
+cmake --install "$BUILD_DIR" --strip
 
 # ---------------------------------------------------------------------------
 # 4. Refresh desktop integration (best effort; optional tools may be absent).

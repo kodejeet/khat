@@ -183,6 +183,8 @@ private:
     std::unique_ptr<AuthorizationFlow> m_flow;
     QHash<QString, RequestContext> m_requests;
     QSet<QString> m_refreshingAccounts;
+    QSet<QString> m_saving;
+    QSet<QString> m_removeAfterSave;
     QHash<QString, QTimer *> m_refreshTimers;
     QHash<QString, int> m_refreshRetryDelayMs;
 

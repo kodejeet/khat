@@ -86,7 +86,7 @@ void TestConnectivity::offlineDefersChecksAndReconnectSyncs()
         return FakeGmailServer::Response{200, QByteArrayLiteral("{\"messages\":[]}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService sync(&db, &network);
     sync.setApiBaseUrl(server.apiBaseUrl());
 

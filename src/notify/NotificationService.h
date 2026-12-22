@@ -18,12 +18,13 @@ public:
 
     explicit NotificationService(NotificationBackend *backend, QObject *parent = nullptr);
 
-    // Injectable for tests. The default opens the URL with QDesktopServices.
+    // Injectable for tests. The default opens the URL with xdg-open.
     void setUrlOpener(UrlOpener opener);
 
     bool notify(const NotificationContent &content, QString *error = nullptr);
 
 signals:
+    void resolved(quint64 receipt, bool accepted, bool retryable);
     void notificationFailed(const QString &error);
     void urlOpenFailed(const QUrl &url);
 

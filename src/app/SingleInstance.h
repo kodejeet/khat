@@ -25,7 +25,8 @@ public:
 
     // Creates the runtime directory and acquires both the lock and socket.
     // A false return normally means another instance owns the lock.
-    bool acquire(QString *error = nullptr);
+    // The state directory also protects a profile shared by two runtime paths.
+    bool acquire(QString *error = nullptr, const QString &stateDir = {});
     bool isPrimary() const;
     QString socketPath() const { return m_socketPath; }
 
@@ -44,6 +45,7 @@ private:
     QString m_runtimeDir;
     QString m_socketPath;
     std::unique_ptr<QLockFile> m_lock;
+    int m_profileFd = -1;
     QLocalServer *m_server = nullptr;
     CommandHandler m_commandHandler;
 };

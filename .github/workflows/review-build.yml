@@ -1,0 +1,46 @@
+name: Verify Khat review build
+
+on:
+  push:
+    branches:
+      - perf/headless-daemon
+      - perf/release-build
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 15
+    env:
+      QT_QPA_PLATFORM: offscreen
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install build and test dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git g++ cmake ninja-build qt6-base-dev libqt6sql6-sqlite dbus-daemon fonts-dejavu-core
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile in Release mode
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_INSTALL_PREFIX="$PWD/stage"
+          cmake --build build --parallel 2
+      - name: Test local HTTP, OAuth redirects, IPC and private D-Bus
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          dbus-run-session -- ctest --test-dir build --timeout 90 --output-on-failure
+          dbus-run-session -- ./build/tests/khat-benchmark
+      - name: Check staged binaries
+        run: |
+          cmake --install build --strip
+          test -x stage/bin/khat-settings
+          stage/bin/khat --version
+          ldd stage/bin/khat > dependencies
+          if grep -E 'libQt6(Gui|Widgets)|not found' dependencies; then exit 1; fi
+          wc -c stage/bin/khat stage/bin/khat-settings
+      - name: Start daemon, reuse Settings and shut down
+        run: dbus-run-session -- timeout 30s sh tests/smoke-installed.sh "$PWD/stage"

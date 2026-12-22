@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(khat VERSION 0.1.0 LANGUAGES CXX)
+project(khat VERSION 0.1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,6 +12,18 @@ include(GNUInstallDirs)
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Network Sql Widgets DBus)
 
 qt_standard_project_setup()
+
+# The settings helper only needs the JSON model, never the mail engine.
+add_library(khat_config STATIC
+    src/config/AppConfig.cpp
+    src/config/AppConfig.h
+    src/config/ConfigStore.cpp
+    src/config/ConfigStore.h
+    src/config/JsonFile.cpp
+    src/config/JsonFile.h
+)
+target_include_directories(khat_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(khat_config PUBLIC Qt6::Core)
 
 add_library(khat_core STATIC
     src/app/AppController.cpp
@@ -38,14 +50,8 @@ add_library(khat_core STATIC
     src/auth/SecretServiceTokenStore.h
     src/auth/SecretServiceTypes.cpp
     src/auth/SecretServiceTypes.h
-    src/config/AppConfig.cpp
-    src/config/AppConfig.h
     src/config/AppPaths.cpp
     src/config/AppPaths.h
-    src/config/ConfigStore.cpp
-    src/config/ConfigStore.h
-    src/config/JsonFile.cpp
-    src/config/JsonFile.h
     src/config/OAuthClientConfig.cpp
     src/config/OAuthClientConfig.h
     src/config/OAuthClientStore.cpp
@@ -75,8 +81,8 @@ add_library(khat_core STATIC
     src/sync/SyncScheduler.h
     src/sync/SyncService.cpp
     src/sync/SyncService.h
-    src/ui/SettingsWindow.cpp
-    src/ui/SettingsWindow.h
+    src/app/SettingsProcess.cpp
+    src/app/SettingsProcess.h
 )
 
 target_include_directories(khat_core PUBLIC
@@ -84,19 +90,25 @@ target_include_directories(khat_core PUBLIC
 )
 
 target_link_libraries(khat_core PUBLIC
+    khat_config
     Qt6::Core
     Qt6::DBus
-    Qt6::Gui
     Qt6::Network
     Qt6::Sql
-    Qt6::Widgets
 )
 
 qt_add_executable(khat
     src/main.cpp
 )
 
-qt_add_resources(khat "application-icons"
+add_library(khat_ui STATIC src/ui/SettingsWindow.cpp src/ui/SettingsWindow.h)
+target_link_libraries(khat_ui PUBLIC khat_config Qt6::Widgets)
+
+qt_add_executable(khat-settings src/ui/settings_main.cpp)
+target_link_libraries(khat-settings PRIVATE khat_ui)
+add_dependencies(khat khat-settings)
+
+qt_add_resources(khat-settings "application-icons"
     PREFIX "/icons"
     BASE "assets/icons"
     FILES
@@ -117,14 +129,33 @@ target_compile_definitions(khat PRIVATE
 target_link_libraries(khat PRIVATE
     khat_core
     Qt6::Core
-    Qt6::Gui
     Qt6::Network
     Qt6::Sql
-    Qt6::Widgets
     Qt6::DBus
 )
 
-install(TARGETS khat
+option(KHAT_OPTIMIZE_RELEASE "Optimize Release binaries for size and enable supported LTO" ON)
+if(KHAT_OPTIMIZE_RELEASE)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT KHAT_HAS_IPO OUTPUT KHAT_IPO_ERROR LANGUAGES CXX)
+    if(NOT KHAT_HAS_IPO)
+        message(STATUS "Release LTO unavailable: ${KHAT_IPO_ERROR}")
+    endif()
+    foreach(target IN ITEMS khat_config khat_core khat_ui khat khat-settings)
+        if(KHAT_HAS_IPO)
+            set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+        endif()
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(${target} PRIVATE
+                "$<$<CONFIG:Release>:-Os;-ffunction-sections;-fdata-sections>")
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                target_link_options(${target} PRIVATE "$<$<CONFIG:Release>:-Wl,--gc-sections>")
+            endif()
+        endif()
+    endforeach()
+endif()
+
+install(TARGETS khat khat-settings
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 

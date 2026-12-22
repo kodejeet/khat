@@ -20,6 +20,8 @@ namespace {
 class FakeNotificationBackend : public NotificationBackend
 {
 public:
+    bool async = false;
+    bool asynchronous() const override { return async; }
     bool notify(const NotificationContent &content, QString *error) override
     {
         if (fail) {
@@ -122,6 +124,7 @@ private slots:
     void serviceActivationAndUrlValidation();
     void dispatcherDeduplicatesAndHonorsConfig();
     void dispatcherWithSyncService();
+    void asynchronousReceipt();
 };
 
 void TestNotifications::contentFormatting()
@@ -362,6 +365,33 @@ void TestNotifications::dispatcherDeduplicatesAndHonorsConfig()
     QVERIFY(!notified);
 }
 
+void TestNotifications::asynchronousReceipt()
+{
+    QTemporaryDir dir;
+    StateDatabase db(dir.filePath("state.db"));
+    QVERIFY(db.open());
+    seedBaseline(db, "a", "a@example.com");
+    const auto message = makeMessage("m", "sender", "subject", "snippet");
+    record(db, "a", message);
+    FakeNotificationBackend backend;
+    backend.async = true;
+    NotificationService service(&backend);
+    NotificationDispatcher dispatcher(nullptr, &service, &db);
+    QSignalSpy delivered(&dispatcher, &NotificationDispatcher::notificationDelivered);
+    dispatcher.processMessages("a", {message, message});
+    QCOMPARE(backend.sent.size(), 1);
+    bool notified = true;
+    QVERIFY(db.messageWasNotified("a", "m", &notified));
+    QVERIFY(!notified);
+    emit backend.resolved(backend.sent.first().receipt, false, true);
+    QTRY_COMPARE_WITH_TIMEOUT(backend.sent.size(), 2, 4000);
+    QCOMPARE(delivered.size(), 0);
+    emit backend.resolved(backend.sent.last().receipt, true, false);
+    QCOMPARE(delivered.size(), 1);
+    QVERIFY(db.messageWasNotified("a", "m", &notified));
+    QVERIFY(notified);
+}
+
 void TestNotifications::dispatcherWithSyncService()
 {
     QTemporaryDir dir;
@@ -383,7 +413,7 @@ void TestNotifications::dispatcherWithSyncService()
         return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
     };
 
-    QNetworkAccessManager network;
+    FixtureNetwork network(server);
     SyncService sync(&db, &network);
     sync.setApiBaseUrl(server.apiBaseUrl());
 

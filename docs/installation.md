@@ -2,11 +2,9 @@
 
 This guide covers a per-user installation on Ubuntu GNOME. It does not install a
 system-wide daemon and does not require root after the build dependencies are
-present. The application runs as one process in the user's graphical session and
-uses a user-level systemd service for autostart.
-
-The application, executable, desktop entry, systemd unit, icon, and local data
-paths all use the name `khat`.
+present. The user service runs `khat`. Opening Settings starts a helper
+called `khat-settings` beside it. Always install both from the same build.
+Closing the window exits the helper and leaves polling active.
 
 Verified on Ubuntu 26.04.1 LTS, GNOME Shell 50.1, Qt 6.10.2, CMake 4.2.3, and
 GCC 15.2. The build requires Qt 6.5 or newer and CMake 3.21 or newer; Ubuntu
@@ -29,12 +27,13 @@ authorize an account by itself.
 
 ```sh
 sudo apt update
-sudo apt install build-essential cmake qt6-base-dev desktop-file-utils
+sudo apt install build-essential cmake qt6-base-dev libqt6sql6-sqlite desktop-file-utils xdg-utils
 ```
 
 `qt6-base-dev` provides Qt Core, GUI, Widgets, Network, SQL, DBus, and Test.
 `dbus-daemon` provides `dbus-run-session` for the D-Bus tests and is present on
-a normal Ubuntu GNOME installation. The application uses QtDBus for Secret
+a normal Ubuntu GNOME installation. The default browser opens via `xdg-open`.
+The application uses QtDBus for Secret
 Service support, so no `libsecret` development package is required.
 
 Do not install the application with `sudo`. The commands below put it under
@@ -56,9 +55,20 @@ Google. The Gmail tests use a loopback fake server. Notification tests use a
 private or fake D-Bus service, and the full suite is run locally with
 `ctest --test-dir build`.
 
-If `dbus-run-session` is unavailable, the two D-Bus test executables are not
+If `dbus-run-session` is unavailable, the three D-Bus test executables are not
 registered by CMake; all other tests still run. Install `dbus-daemon` first if
 you want the complete suite.
+
+### Release size and debugging
+
+Release builds prefer smaller code on GCC and Clang and enable link-time
+optimization when supported. Set `-DKHAT_OPTIMIZE_RELEASE=OFF` during
+configuration for a comparison build. Use `RelWithDebInfo` for debugging.
+
+`install.sh` strips the installed copies, leaving the build files intact.
+It uses up to four build jobs by default. Set `CMAKE_BUILD_PARALLEL_LEVEL=2`
+on memory-constrained machines. A manual `cmake --install build --strip`
+also strips the installed copies.
 
 ## 3. Install for the current user
 
@@ -85,6 +95,7 @@ cmake --install build
 The default per-user installation creates:
 
 - `~/.local/bin/khat`
+- `~/.local/bin/khat-settings`
 - `~/.local/share/applications/khat.desktop`
 - `~/.local/share/systemd/user/khat.service`
 - `~/.local/share/icons/hicolor/<size>x<size>/apps/khat.png` for
@@ -153,7 +164,7 @@ khat --background --foreground
 # Request an immediate check from the running process
 khat --check-now
 
-# Stop every khat process of this user (same shutdown path as Ctrl+Q)
+# Stop the mail checker and Settings for this user
 khat --exit
 
 khat --version
@@ -291,7 +302,7 @@ systemctl --user reset-failed khat.service
 Remove the installed program and launchers:
 
 ```sh
-rm -f "$HOME/.local/bin/khat"
+rm -f "$HOME/.local/bin/khat" "$HOME/.local/bin/khat-settings"
 rm -f "$HOME/.local/share/applications/khat.desktop"
 rm -f "$HOME/.local/share/icons/hicolor/"*/apps/khat.png
 rm -f "$HOME/.local/share/systemd/user/khat.service"
@@ -324,7 +335,7 @@ The uninstall does not remove packages such as Qt or `libsecret`, because other
 applications may use them. It also does not remove the `~/.local` prefix.
 
 If the application was installed under `/usr/local` instead, the installed paths
-are `/usr/local/bin/khat`,
+are `/usr/local/bin/khat`, `/usr/local/bin/khat-settings`,
 `/usr/local/share/applications/khat.desktop`,
 `/usr/local/share/icons/hicolor/*/apps/khat.png`, and
 `/usr/local/share/systemd/user/khat.service`; removing those requires

@@ -2,13 +2,15 @@
 
 #include "notify/NotificationBackend.h"
 
-#include <QDesktopServices>
+#include "app/OpenUrl.h"
 
 NotificationService::NotificationService(NotificationBackend *backend, QObject *parent)
     : QObject(parent)
     , m_backend(backend)
 {
     if (m_backend) {
+        connect(m_backend, &NotificationBackend::resolved, this,
+                &NotificationService::resolved);
         connect(m_backend, &NotificationBackend::activated, this,
                 &NotificationService::handleActivated);
         connect(m_backend, &NotificationBackend::failed, this,
@@ -45,7 +47,11 @@ bool NotificationService::notify(const NotificationContent &content, QString *er
         return false;
     }
 
-    return m_backend->notify(content, error);
+    if (!m_backend->notify(content, error))
+        return false;
+    if (!m_backend->asynchronous())
+        emit resolved(content.receipt, true, false);
+    return true;
 }
 
 void NotificationService::handleActivated(const QString &urlText)
@@ -57,7 +63,7 @@ void NotificationService::handleActivated(const QString &urlText)
         return;
     }
 
-    const bool opened = m_urlOpener ? m_urlOpener(url) : QDesktopServices::openUrl(url);
+    const bool opened = m_urlOpener ? m_urlOpener(url) : openDesktopUrl(url);
     if (!opened) {
         emit urlOpenFailed(url);
     }

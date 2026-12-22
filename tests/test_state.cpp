@@ -184,6 +184,7 @@ void TestState::emptyMessageIdRollsBack()
     QList<MessageSummary> inserted;
     const QList<MessageSummary> messages{message(QStringLiteral("valid")), MessageSummary{}};
     QVERIFY(!db.recordMessages(QStringLiteral("acct"), messages, 100, &inserted, &error));
+    QVERIFY(inserted.isEmpty());
     QVERIFY(!error.isEmpty());
     QCOMPARE(db.countSeenMessages(QStringLiteral("acct")), 0);
 }
@@ -224,6 +225,9 @@ void TestState::futureSchemaRejected()
     QString error;
     QVERIFY(!db.open(&error));
     QVERIFY(error.contains(QStringLiteral("newer")));
+    QVERIFY(!db.isOpen());
+    QVERIFY(!db.open(&error));
+    QVERIFY(!db.isOpen());
 }
 
 // A version-1 database predates the Gmail history cursor. Opening it must
