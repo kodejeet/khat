@@ -12,10 +12,11 @@ Last reviewed against official Google and App Defense Alliance documentation:
 | Item | Status |
 | --- | --- |
 | Built-in public Desktop OAuth client | Implemented on `feat/public-distribution`; local `oauth-client.json` is now an optional override |
-| Public website and policies | Prepared in `site/`, with fallback URL `https://kodejeet.github.io/khat/` |
-| Requested product scope | `https://www.googleapis.com/auth/gmail.readonly` (read-only, restricted) |
-| Optional inbox-events scope | `https://www.googleapis.com/auth/pubsub`, only when the user explicitly configures Pub/Sub and reauthorizes |
-| Google OAuth verification | **Not submitted**; app was in External / Testing at the last console inspection |
+| Public website and policies | **Live** at `https://kodejeet.github.io/khat/` (served from the `gh-pages` branch); installer at `/install` |
+| Google Auth Platform Branding | Homepage, privacy, terms, and authorized domain `kodejeet.github.io` saved (Testing status) |
+| Google Auth Platform Data Access | `https://www.googleapis.com/auth/gmail.readonly` (restricted) and `https://www.googleapis.com/auth/pubsub` (sensitive, optional inbox events) saved |
+| Google Search Console | URL-prefix property `https://kodejeet.github.io/khat/` verified via HTML meta tag; DNS / root-host ownership is not verified |
+| Google OAuth verification | **Not submitted**; app remains External / Testing in the last console inspection |
 | Google security assessment (CASA) | **Not initiated**; no assessment fee or assessor engaged |
 | Google-owned verification of a custom domain | **Not complete** |
 
@@ -130,21 +131,25 @@ These are the concrete steps to complete after the blockers below:
 - [ ] Approve and publish the public-distribution changes and cut a new
       stable release so the built-in OAuth client and updated installer are
       what users download.
-- [ ] Deploy the prepared `site/` content to the chosen public host. The
-      fallback is `https://kodejeet.github.io/khat/`; the requested
-      `https://khat.github.io/` requires control of that hostname or a custom
-      domain.
-- [ ] In Google Auth Platform → **Branding**, add the final homepage,
-      privacy-policy URL, terms URL, and authorized domain; add a compliant
-      logo if desired. Complete any Google Search Console domain verification
-      the console requires.
-- [ ] In **Data Access**, declare `gmail.readonly` (and Pub/Sub only if it is
-      part of the submitted app's approved use). Confirm the production
-      project has the Gmail API enabled.
+- [x] Deploy the prepared `site/` content to the fallback public host
+      `https://kodejeet.github.io/khat/`. The exact requested host
+      `https://khat.github.io/` still requires control of that hostname or a
+      custom domain.
+- [x] In Google Auth Platform → **Branding**, save the homepage,
+      privacy-policy URL, terms URL, and authorized domain `kodejeet.github.io`
+      (app still in Testing). Add a compliant logo if desired.
+- [x] In **Data Access**, declare `gmail.readonly` and the optional Pub/Sub
+      scope. Confirm the production project has the Gmail API enabled.
+- [x] Verify the Search Console URL-prefix property
+      `https://kodejeet.github.io/khat/` with the HTML meta tag kept in
+      `site/index.html`.
+- [ ] Obtain domain-level verification acceptable to Google: verify ownership
+      of the root host/custom domain and the applicable DNS property; a
+      `github.io` URL-prefix property may not satisfy Google's ownership check.
 - [ ] Review the Google Auth Platform **Audience** page and decide whether to
       publish the app from Testing to In production. Publishing is the point
       at which verification review applies; do not submit with placeholder
-      URLs or unverified domains.
+      URLs or unresolved domain ownership.
 - [ ] Record a demo video showing the real Settings flow, Google consent
       screen, read-only Gmail check, desktop notification, and the absence of
       any write/send/delete actions.
@@ -157,18 +162,21 @@ These are the concrete steps to complete after the blockers below:
 
 1. **Exact hostname `khat.github.io` is unavailable.** Another GitHub user owns
    the `khat` account. The fallback project Pages path
-   `https://kodejeet.github.io/khat/` does not provide a verified custom domain
-   and Google may reject third-party-hosted homepage/privacy pages; a custom
-   domain controlled by the maintainer is the most reliable long-term fix.
+   `https://kodejeet.github.io/khat/` has a Search Console URL-prefix property
+   verified via HTML meta tag, but no DNS/root-host property for
+   `kodejeet.github.io` could be verified because GitHub controls that
+   subdomain's DNS. Google may reject third-party-hosted homepage/privacy pages
+   or require a custom domain controlled by the maintainer; a custom domain is
+   the most reliable long-term fix.
 2. **New release required for built-in OAuth client.** The existing stable
    release `v0.1.2` predates the built-in Desktop client and updated
    installer. It remains published unchanged until the maintainer approves and
    releases the new branch.
 3. **Google console changes and verification submission require maintainer
    authorization.** Publishing the External app, submitting verification,
-   accepting Google review terms, verifying domain ownership, and any paid
-   CASA assessor engagement are actions for the project owner. No approval or
-   completion is claimed here.
+   accepting Google review terms, completing domain-level verification, and
+   any paid CASA assessor engagement are actions for the project owner. No
+   approval or completion is claimed here.
 
 ## References
 
