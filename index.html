@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>khat — native Gmail notifications for GNOME</title>
+  <meta name="description" content="khat is a small, open-source C++/Qt 6 Gmail notifier for the GNOME desktop. Read-only Gmail access, native notifications, and a local-first design.">
+  <link rel="canonical" href="https://kodejeet.github.io/khat/">
+  <meta name="theme-color" content="#1d6b47" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111612" media="(prefers-color-scheme: dark)">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="index.html">
+        <img src="assets/icon.png" alt="" width="28" height="28">
+        khat
+      </a>
+      <nav aria-label="Main">
+        <ul>
+          <li><a href="#features">Features</a></li>
+          <li><a href="#install">Install</a></li>
+          <li><a href="privacy.html">Privacy</a></li>
+          <li><a href="terms.html">Terms</a></li>
+          <li><a href="support.html">Support</a></li>
+          <li><a href="https://github.com/kodejeet/khat">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <section class="hero" aria-labelledby="title">
+      <div>
+        <p class="eyebrow">Gmail notifications for GNOME</p>
+        <h1 id="title">khat</h1>
+        <p class="lead">Know your inbox without opening a browser. khat sits quietly in your GNOME session and shows a native desktop notification when new Gmail arrives.</p>
+
+        <div class="install-box" id="install">
+          <div class="install-row">
+            <code id="install-command">curl -fsSL https://kodejeet.github.io/khat/install | bash</code>
+            <button class="copy" type="button" data-copy aria-label="Copy install command">Copy</button>
+          </div>
+          <p>Per-user install to <code>~/.local</code>, no root required. Uses the latest stable release and starts the systemd user service. <a href="#requirements">Requirements</a> · <a href="https://github.com/kodejeet/khat/blob/main/docs/installation.md">Install guide</a></p>
+          <p class="meta">Release note: v0.1.2 was published before khat's built-in Desktop OAuth client; until the next release, the installer prints the one-time custom Desktop client steps.</p>
+          <p aria-live="polite" id="copy-status"></p>
+        </div>
+      </div>
+      <img class="hero-icon" src="assets/icon.png" alt="khat application icon" width="256" height="256">
+    </section>
+
+    <section aria-labelledby="screens-title">
+      <h2 id="screens-title">Native, focused, out of the way</h2>
+      <p class="section-intro">One small background process checks mail for all connected accounts. Settings opens only when you need it, and closing it leaves notifications running. Screenshots show demo data.</p>
+      <div class="screens">
+        <figure>
+          <img src="assets/screenshots/khat-settings-accounts.png" alt="khat Settings window on the Accounts tab showing two connected accounts and their last synchronization times." width="1400" height="1000" fetchpriority="high" decoding="async">
+          <figcaption>Accounts: connect multiple Gmail accounts and reauthorize or remove them independently.</figcaption>
+        </figure>
+      </div>
+      <div class="shot-grid">
+        <figure>
+          <img src="assets/screenshots/khat-settings-notifications.png" alt="khat Settings Notifications tab with desktop notifications, check interval, Updates category, and message preview options." width="1400" height="1000" loading="lazy" decoding="async">
+          <figcaption>Notifications: control polling interval, categories, and message previews.</figcaption>
+        </figure>
+        <figure>
+          <img src="assets/screenshots/khat-settings-status.png" alt="khat Settings Status tab showing last successful sync, next scheduled check, online Pub/Sub connection, and Check now button." width="1400" height="1000" loading="lazy" decoding="async">
+          <figcaption>Status: see sync health and request an immediate check.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="features" aria-labelledby="features-title">
+      <h2 id="features-title">Small, fast, and private</h2>
+      <div class="feature-grid">
+        <article class="card">
+          <h3>Instant checks</h3>
+          <p>khat reads Gmail's incremental history feed, so a manual check surfaces new inbox mail immediately without waiting for search indexing.</p>
+        </article>
+        <article class="card">
+          <h3>Native notifications</h3>
+          <p>Notifications show sender, subject, and an optional short snippet. Clicking one opens that exact message in Gmail.</p>
+        </article>
+        <article class="card">
+          <h3>Read-only by design</h3>
+          <p>Only the Gmail read-only scope is requested. Message bodies and attachments are never downloaded or stored.</p>
+        </article>
+        <article class="card">
+          <h3>Multi-account</h3>
+          <p>Connect several Gmail accounts. Each gets its own schedule, state, keyring token, and removal flow.</p>
+        </article>
+        <article class="card">
+          <h3>Low overhead</h3>
+          <p>A C++/Qt 6 background daemon keeps memory and CPU use small. The separate Settings window loads only when opened.</p>
+        </article>
+        <article class="card">
+          <h3>No telemetry</h3>
+          <p>There is no developer backend, analytics, or tracking. Configuration, state, and credentials stay on your machine.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="how-it-works" aria-labelledby="how-title">
+      <h2 id="how-title">How it works</h2>
+      <p class="section-intro">On first launch, you complete Google's OAuth consent screen in your browser using PKCE and a loopback redirect. The refresh token is stored in the GNOME Keyring. Scheduled checks default to every three hours and can be set from five minutes to 24 hours. An idle check is one small API request; only message metadata needed for a notification is fetched.</p>
+      <p class="section-intro">Public-distribution builds include their own Desktop OAuth client, so no Google Cloud project or OAuth client file is required. Forks or self-hosted builds can still supply a custom Desktop client at <code>~/.config/khat/oauth-client.json</code>. Optional inbox events can wake the existing checker through a private Google Cloud Pub/Sub subscription; scheduled checks still cover missed events.</p>
+    </section>
+
+    <section id="requirements" aria-labelledby="req-title">
+      <h2 id="req-title">Requirements</h2>
+      <div class="callout">
+        <p><strong>Linux with GNOME</strong> and <strong>Qt 6.5 or newer</strong> (for example Ubuntu 24.10 or later; tested on Ubuntu 26.04 LTS), plus <code>build-essential</code>, <code>cmake</code>, <code>qt6-base-dev</code>, and a C++20 compiler. The installer builds from source, installs under <code>~/.local</code>, and enables the systemd user service. No root password is needed.</p>
+        <p class="meta">Updating later uses the same install command. Remove the app with the <a href="https://github.com/kodejeet/khat/blob/main/uninstall.sh">uninstall script</a>; your accounts survive a plain uninstall.</p>
+      </div>
+    </section>
+
+    <section id="privacy-support" aria-labelledby="privacy-support-title">
+      <h2 id="privacy-support-title">Privacy and support</h2>
+      <p class="section-intro">khat's <a href="privacy.html">Privacy Policy</a> explains exactly what Gmail data is accessed, how it is stored locally, and how to delete it. Read the <a href="terms.html">Terms of Service</a> and visit <a href="support.html">Support</a> for troubleshooting and contact options.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <p>© 2026 khat contributors · GPL-3.0-or-later</p>
+      <div class="footer-links">
+        <a href="privacy.html">Privacy</a>
+        <a href="terms.html">Terms</a>
+        <a href="support.html">Support</a>
+        <a href="https://github.com/kodejeet/khat">Source</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      const button = document.querySelector('[data-copy]');
+      const command = document.getElementById('install-command');
+      const status = document.getElementById('copy-status');
+      if (!button || !command) return;
+      button.addEventListener('click', async () => {
+        const text = command.textContent.trim();
+        let copied = false;
+        try {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        } catch (_) {
+          const range = document.createRange();
+          range.selectNodeContents(command);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          copied = document.execCommand && document.execCommand('copy');
+        }
+        if (status) status.textContent = copied ? 'Install command copied to clipboard.' : 'Select the command above and copy it manually.';
+        const label = copied ? 'Copied' : 'Copy';
+        button.textContent = label;
+        setTimeout(() => { button.textContent = 'Copy'; if (status) status.textContent = ''; }, 2500);
+      });
+    })();
+  </script>
+</body>
+</html>

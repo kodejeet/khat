@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Support — khat</title>
+  <meta name="description" content="Get help installing, using, troubleshooting, and uninstalling khat.">
+  <link rel="canonical" href="https://kodejeet.github.io/khat/support.html">
+  <meta name="theme-color" content="#1d6b47" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111612" media="(prefers-color-scheme: dark)">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="index.html">
+        <img src="assets/icon.png" alt="" width="28" height="28">
+        khat
+      </a>
+      <nav aria-label="Main">
+        <ul>
+          <li><a href="index.html#features">Features</a></li>
+          <li><a href="index.html#install">Install</a></li>
+          <li><a href="privacy.html">Privacy</a></li>
+          <li><a href="terms.html">Terms</a></li>
+          <li><a href="support.html" aria-current="page">Support</a></li>
+          <li><a href="https://github.com/kodejeet/khat">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap prose">
+    <h1>Support</h1>
+    <p class="lead">Get khat running, fix common issues, and find the right place to report a problem.</p>
+
+    <h2>Install or update</h2>
+    <pre><code>curl -fsSL https://kodejeet.github.io/khat/install | bash</code></pre>
+    <p>The installer builds a stable release from source for your user and installs into <code>~/.local</code>. It requires a C++20 compiler, CMake, and Qt 6.5 or newer (for example on Ubuntu 24.10 or later, tested on 26.04 LTS: <code>sudo apt install build-essential cmake qt6-base-dev</code>). Run the same command again to update. Existing accounts and sync state are preserved.</p>
+
+    <h2>Connect Gmail</h2>
+    <ol>
+      <li>Run <code>~/.local/bin/khat --settings</code>, or open <strong>khat</strong> from your desktop applications.</li>
+      <li>Choose <strong>Accounts → Add Account...</strong> and complete Google's consent screen in your browser.</li>
+      <li>Return to Settings and choose <strong>Status → Check now</strong> if you want an immediate check.</li>
+    </ol>
+    <p>Public-distribution builds include their own Desktop OAuth client, so no Google Cloud project or OAuth client file is required. The current v0.1.2 release predates that client; its installer prints the one-time custom client steps. Advanced users and forks can always supply a custom client at <code>~/.config/khat/oauth-client.json</code>.</p>
+
+    <h2>Frequently asked questions</h2>
+    <h3>Why does Google say khat is unverified?</h3>
+    <p>Google displays its “unverified app” warning for apps that have not completed Google's OAuth verification process. While verification is pending, khat remains usable under Google's limited-audience/testing rules, subject to Google's user cap and consent-screen warning. Review the requested permission (read-only Gmail access) and continue only if you trust the build you installed.</p>
+
+    <h3>Why do I need to reauthorize after a while?</h3>
+    <p>If the Google Cloud project used by the app is in Testing mode, Google expires refresh tokens after seven days. Reauthorize the account from <strong>Settings → Accounts → Reauthorize...</strong>. Testing-mode limits are controlled by Google and may change.</p>
+
+    <h3>Notifications are not appearing</h3>
+    <ul>
+      <li>Check <strong>Settings → Status</strong> for the last sync time, connection state, and last error.</li>
+      <li>Confirm desktop notifications are enabled in khat's Notifications tab and in GNOME Settings.</li>
+      <li>Check the user service with <code>systemctl --user status khat.service</code> and logs with <code>journalctl --user -u khat.service -b --no-pager</code>.</li>
+      <li>Remember that the first sync for an account records a baseline and does not notify about existing mail.</li>
+    </ul>
+
+    <h3>How do I restart or stop khat?</h3>
+    <pre><code>systemctl --user restart khat.service
+khat --check-now
+khat --exit</code></pre>
+
+    <h3>How do I uninstall khat?</h3>
+    <p>Stop the service and run the <a href="https://github.com/kodejeet/khat/blob/main/uninstall.sh">uninstall script</a>. A plain uninstall preserves your account configuration; use <code>--purge</code> to also remove local configuration and sync state. To revoke khat's Google access immediately, visit <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</p>
+
+    <h2>Contact and issue reporting</h2>
+    <ul>
+      <li><strong>Bug reports and questions:</strong> open an issue at <a href="https://github.com/kodejeet/khat/issues">github.com/kodejeet/khat/issues</a>. Include your distribution, Qt version, and relevant log lines, but never include OAuth client secrets, tokens, or private email content.</li>
+      <li><strong>Security reports:</strong> use the repository's private vulnerability reporting under the <a href="https://github.com/kodejeet/khat/security">Security</a> tab if available, or contact the maintainer through GitHub before disclosing details publicly.</li>
+      <li><strong>Documentation:</strong> <a href="https://github.com/kodejeet/khat#readme">README</a>, <a href="https://github.com/kodejeet/khat/blob/main/docs/installation.md">Installation</a>, <a href="https://github.com/kodejeet/khat/blob/main/docs/operations.md">Operations and troubleshooting</a>.</li>
+    </ul>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <p>© 2026 khat contributors · GPL-3.0-or-later</p>
+      <div class="footer-links">
+        <a href="privacy.html">Privacy</a>
+        <a href="terms.html">Terms</a>
+        <a href="support.html">Support</a>
+        <a href="https://github.com/kodejeet/khat">Source</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
