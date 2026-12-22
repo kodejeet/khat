@@ -91,14 +91,16 @@ navigation varies, but the required settings are the same.
 4. For an External app in **Testing**, add each Gmail address that will
    authorize the app under **Test users**. A test user must be added before
    consent; otherwise Google returns an access error.
-5. Under **Data access** (or **Scopes**), add exactly:
+5. Under **Data access**, add the read-only Gmail scope.
 
    ```
    https://www.googleapis.com/auth/gmail.readonly
    ```
 
-   Do not add broader Gmail scopes. The application rejects any scope other
-   than the exact read-only value.
+   For [optional inbox events](#optional-inbox-events), also add
+   `https://www.googleapis.com/auth/pubsub` in Google Cloud. Leave the
+   local OAuth client scope set to Gmail read-only. Khat requests Pub/Sub
+   access only when you reauthorize an account configured for inbox events.
 
 You do not need to add a web redirect URI. The application uses a Desktop OAuth
 client and an ephemeral loopback port.
@@ -345,7 +347,7 @@ consent result, or keyring item exists in this repository.
 
 ## Optional inbox events
 
-Use this development feature with a personal Cloud project and a dedicated
+Use inbox events with a personal Cloud project and a dedicated
 subscription for each mailbox. The signed-in Google account must be able to
 consume messages on its subscription. The default configuration only polls.
 
@@ -358,9 +360,8 @@ consume messages on its subscription. The default configuration only polls.
    inside the existing account object in `~/.config/khat/config.json`, replacing
    the project ID with your own. Leave the OAuth client file unchanged.
 
-   ```json
-   "pubsub_topic": "projects/your-project-id/topics/khat-gmail"
-   ```
+   Set `pubsub_topic` to `projects/your-project-id/topics/khat-gmail`.
+   Keep the account's existing fields, including its ID and email address.
 
 4. Run `systemctl --user start khat` and open **Settings → Accounts → Reauthorize**.
    Grant both Gmail read-only and `https://www.googleapis.com/auth/pubsub`.

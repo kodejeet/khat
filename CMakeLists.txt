@@ -125,7 +125,7 @@ qt_add_resources(khat-settings "application-icons"
 )
 
 target_compile_definitions(khat PRIVATE
-    KHAT_VERSION="${PROJECT_VERSION}-dev"
+    KHAT_VERSION="${PROJECT_VERSION}"
 )
 
 target_link_libraries(khat PRIVATE
