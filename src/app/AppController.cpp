@@ -3,6 +3,7 @@
 #include "app/PowerMonitor.h"
 #include "auth/AccessTokenProvider.h"
 #include "auth/OAuthManager.h"
+#include "gmail/GmailPush.h"
 #include "auth/SecretServiceTokenStore.h"
 #include "notify/FreedesktopNotificationBackend.h"
 #include "notify/NotificationBackend.h"
@@ -122,6 +123,7 @@ bool AppController::initialize(QString *error)
 
     m_sync.setApiBaseUrl(m_options.gmailApiBaseUrl);
     m_scheduler.setConnectivityMonitor(&m_connectivity);
+    connect(&m_connectivity, &ConnectivityMonitor::onlineChanged, this, &AppController::setPushOnline);
     m_dispatcher->setConfig(m_config.config().notifications);
 
     connect(&m_scheduler, &SyncScheduler::checkFinished, this, [this] {
@@ -160,6 +162,8 @@ void AppController::shutdown()
     if (!m_initialized) {
         return;
     }
+    qDeleteAll(m_push);
+    m_push.clear();
     m_scheduler.stop();
     emit stopping();
     m_initialized = false;
@@ -522,6 +526,7 @@ void AppController::applyConfiguration(const AppConfig &config)
         }
     }
     m_accountsAwaitingAuthorization = missingTokens;
+    updatePush();
 
     if (requests.isEmpty()) {
         m_checkAfterCurrent = false;
@@ -550,12 +555,77 @@ void AppController::applyConfiguration(const AppConfig &config)
     }
 }
 
+void AppController::updatePush()
+{
+    const auto &config = m_config.config();
+    QSet<QString> keep;
+    for (const auto &account : config.accounts) {
+        if (!config.notifications.enabled || !account.enabled || account.pubsubTopic.isEmpty()
+            || !m_tokenProvider->hasPubSubGrant(account.id))
+            continue;
+        QString token;
+        if (!m_tokenProvider->accessToken(account.id, &token) || token.isEmpty())
+            continue;
+        keep.insert(account.id);
+        auto *&listener = m_push[account.id];
+        if (listener && (listener->topic() != account.pubsubTopic
+                         || listener->email() != account.email)) {
+            delete listener;
+            listener = nullptr;
+        }
+        if (!listener) {
+            auto *network = m_options.syncNetwork ? m_options.syncNetwork.get() : &m_network;
+            listener = new GmailPush(network, account.email, account.pubsubTopic, this);
+            connect(listener, &GmailPush::statusChanged, this, &AppController::settingsChanged);
+            connect(listener, &GmailPush::mailboxChanged, this,
+                    [this, id = account.id](qint64 hint) {
+                // Pub/Sub can deliver duplicates and out-of-order messages. Do not
+                // bypass an existing Gmail rate limit or trust a hint as a cursor.
+                if (m_scheduler.backoffFailureCount() || !m_scheduler.isRunning())
+                    return;
+                AccountState state;
+                if (m_state.accountState(id, &state) && state.historyId >= hint)
+                    return;
+                checkNow();
+            });
+        }
+        listener->setToken(token);
+    }
+    for (const auto &id : m_push.keys()) {
+        if (!keep.contains(id))
+            delete m_push.take(id);
+    }
+    setPushOnline();
+}
+
+void AppController::setPushOnline()
+{
+    for (auto *listener : std::as_const(m_push))
+        listener->setOnline(!m_suspended && m_connectivity.isOnline());
+}
+
+QString AppController::pushStatus() const
+{
+    QStringList states;
+    const auto &config = m_config.config();
+    for (const auto &account : config.accounts) {
+        if (!account.enabled || account.pubsubTopic.isEmpty() || !config.notifications.enabled)
+            continue;
+        auto *listener = m_push.value(account.id);
+        const auto status = listener ? listener->status() : QStringLiteral("Reauthorize for Pub/Sub");
+        if (!states.contains(status))
+            states.append(status);
+    }
+    return states.join(QStringLiteral(", "));
+}
+
 void AppController::suspend()
 {
     if (!m_initialized || m_suspended) {
         return;
     }
     m_suspended = true;
+    setPushOnline();
     if (!m_scheduler.isCheckRunning()) {
         m_scheduler.stop();
     }
@@ -568,6 +638,7 @@ void AppController::resume()
         return;
     }
     m_suspended = false;
+    setPushOnline();
     if (!m_initialized || m_accountRequests.isEmpty()) {
         return;
     }
@@ -648,6 +719,7 @@ QJsonObject AppController::settingsSnapshot()
             {"message", m_accountMessage.left(1024)}, {"error", m_accountMessageIsError},
             {"notificationError", m_notificationError.left(1024)},
             {"online", m_connectivity.isOnline()}, {"connection", m_connectivity.stateText()},
+            {"push", pushStatus()},
             {"next", m_scheduler.nextCheckEpoch()}, {"success", m_scheduler.lastSuccessEpoch()},
             {"lastError", m_scheduler.lastError().left(500)}, {"running", m_scheduler.isRunning()},
             {"checking", m_scheduler.isCheckRunning()}};

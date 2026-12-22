@@ -136,6 +136,7 @@ private slots:
     void accountIdIsStableAndSafe();
     void loadsCachedTokensAndReportsMissing();
     void addsAccountAfterProfileVerification();
+    void pubsubOnlyOnExplicitReauthorization();
     void duplicateEmailReusesExistingAccount();
     void reauthorizeRejectsDifferentAccount();
     void refreshPreservesRefreshAndInvalidGrantRequiresReauth();
@@ -199,6 +200,51 @@ void TestOAuthManager::loadsCachedTokensAndReportsMissing()
     QVERIFY(!manager.accessToken(QStringLiteral("account-two"), &token));
     QVERIFY(token.isEmpty());
     QVERIFY(!manager.accessToken(QStringLiteral("missing"), &token));
+}
+
+void TestOAuthManager::pubsubOnlyOnExplicitReauthorization()
+{
+    FakeGmailServer server;
+    QVERIFY(server.start());
+    FixtureNetwork network(server);
+    auto owner = std::make_unique<FakeOAuthTokenStore>();
+    auto *store = owner.get();
+    OAuthManager manager(std::move(owner), &network);
+    QVERIFY(manager.setOAuthClientConfig(testClientConfig(server.apiBaseUrl())));
+    manager.setGmailApiBaseUrl(server.apiBaseUrl());
+    auto optedIn = account("a", "one@example.com");
+    optedIn.pubsubTopic = "projects/notify-test/topics/inbox";
+    manager.setAccounts({optedIn});
+    const auto readOnly = defaultOAuthClientConfig().scope;
+    const auto combined = readOnly + " https://www.googleapis.com/auth/pubsub";
+    QString requested;
+    bool allow = false;
+    server.handler = [&](const QUrl &url, const QByteArray &) -> FakeGmailServer::Response {
+        if (url.path() == "/token") {
+            auto response = tokenResponse("short", "durable");
+            if (allow)
+                response.replace(readOnly.toUtf8(), combined.toUtf8());
+            return {200, response};
+        }
+        return {200, R"({"emailAddress":"one@example.com","historyId":"500"})"};
+    };
+    manager.setBrowserOpener([&](const QUrl &url) {
+        requested = QUrlQuery(url).queryItemValue("scope", QUrl::FullyDecoded);
+        scheduleCallback(&network, url, "test-code");
+        return true;
+    });
+    QSignalSpy failed(&manager, &OAuthManager::authorizationFailed);
+    QSignalSpy finished(&manager, &OAuthManager::authorizationFinished);
+    QVERIFY(manager.beginReauthorizeAccount("a"));
+    QCOMPARE(requested, combined);
+    QTRY_COMPARE(failed.count(), 1);
+    QCOMPARE(store->saveCalls, 0);
+    QVERIFY(!manager.hasPubSubGrant("a"));
+    allow = true;
+    QVERIFY(manager.beginReauthorizeAccount("a"));
+    QTRY_COMPARE(finished.count(), 1);
+    QVERIFY(manager.hasPubSubGrant("a"));
+    QCOMPARE(store->saveCalls, 1);
 }
 
 void TestOAuthManager::addsAccountAfterProfileVerification()
@@ -267,6 +313,7 @@ void TestOAuthManager::addsAccountAfterProfileVerification()
     QCOMPARE(cached, QStringLiteral("access-new"));
 
     const QUrlQuery authQuery(authorizationUrl);
+    QCOMPARE(authQuery.queryItemValue("scope"), defaultOAuthClientConfig().scope);
     QCOMPARE(authQuery.queryItemValue(QStringLiteral("client_id")),
              QStringLiteral("manager-test.apps.googleusercontent.com"));
     QVERIFY(!authQuery.hasQueryItem(QStringLiteral("client_secret")));

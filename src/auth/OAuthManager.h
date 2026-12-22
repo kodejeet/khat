@@ -59,6 +59,8 @@ public:
 
     bool accessToken(const QString &accountId, QString *token) const override;
 
+    bool hasPubSubGrant(const QString &accountId) const override;
+
     bool isAuthorizing() const { return m_flow != nullptr; }
     bool beginAddAccount();
     bool beginReauthorizeAccount(const QString &accountId);
@@ -113,6 +115,7 @@ private:
         OAuthPkce pkce;
         OAuthToken token;
         bool newAccount = false;
+        bool requestPubSub = false;
     };
 
     enum class RequestKind

@@ -10,6 +10,8 @@ struct AccountConfig
     QString email;
     QString displayName;
     bool enabled = true;
+    // Optional private topic. Its dedicated pull subscription is <topic>-sub.
+    QString pubsubTopic;
 };
 
 struct NotificationConfig

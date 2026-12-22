@@ -291,6 +291,16 @@ bool OAuthManager::beginReauthorizeAccount(const QString &accountId)
     return m_flow != nullptr;
 }
 
+namespace {
+const auto pubsubScope = QStringLiteral("https://www.googleapis.com/auth/pubsub");
+}
+
+bool OAuthManager::hasPubSubGrant(const QString &accountId) const
+{
+    const auto it = m_tokens.constFind(accountId);
+    return it != m_tokens.cend() && it->scope.split(' ').contains(pubsubScope);
+}
+
 void OAuthManager::startAuthorization(const QString &reauthorizeAccountId)
 {
     QString configError;
@@ -326,6 +336,7 @@ void OAuthManager::startAuthorization(const QString &reauthorizeAccountId)
             return;
         }
         flow->expectedEmail = account->email;
+        flow->requestPubSub = !account->pubsubTopic.isEmpty();
     }
     m_flow = std::move(flow);
     m_profileClient = new GmailClient(m_network, this);
@@ -337,8 +348,10 @@ void OAuthManager::startAuthorization(const QString &reauthorizeAccountId)
 
     const QString redirectUri = m_loopback->redirectUri();
     m_flow->redirectUri = redirectUri;
-    const QUrl url =
-        buildOAuthAuthorizationUrl(m_clientConfig, redirectUri, m_flow->pkce);
+    auto client = m_clientConfig;
+    if (m_flow->requestPubSub)
+        client.scope += ' ' + pubsubScope;
+    const QUrl url = buildOAuthAuthorizationUrl(client, redirectUri, m_flow->pkce);
 
     emit authorizationStarted();
     emit authorizationBusyChanged(true);
@@ -399,6 +412,14 @@ void OAuthManager::handleTokenReceived(const QString &requestId, const OAuthToke
         if (!token.hasAccessToken()) {
             failAuthorization(QStringLiteral("Google returned no usable access token."));
             return;
+        }
+        if (m_flow->requestPubSub) {
+            const auto granted = token.scope.split(' ');
+            if (!granted.contains(pubsubScope) || !granted.contains(m_clientConfig.scope)) {
+                failAuthorization(QStringLiteral("Gmail read-only and Pub/Sub access are both "
+                                                 "required for live notifications."));
+                return;
+            }
         }
         if (!token.hasRefreshToken()) {
             failAuthorization(

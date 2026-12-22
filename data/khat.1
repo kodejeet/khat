@@ -1,4 +1,4 @@
-.TH KHAT 1 "December 2026" "khat 0.1.1" "User commands"
+.TH KHAT 1 "December 2026" "khat 0.1.2" "User commands"
 .SH NAME
 khat \- ख़त (letter) \- native Gmail notifications for GNOME
 .SH SYNOPSIS
@@ -24,9 +24,11 @@ configurable between 5 minutes and 24 hours) and read Gmail's incremental
 history feed, so a manual or scheduled check surfaces fresh mail immediately
 without waiting for search-index updates. Only message metadata (sender,
 subject, short preview) is downloaded; bodies and attachments are never
-fetched. OAuth tokens are kept in the GNOME Keyring, and the access scope is
-read-only ( gmail.readonly ). khat sends no telemetry; its only network
-traffic goes to Google's OAuth and Gmail endpoints.
+fetched. OAuth tokens are kept in the GNOME Keyring. Gmail access is read-only.
+An optional pubsub_topic account setting enables inbox events after
+reauthorization with the additional Google Cloud Pub/Sub scope. The background
+process pulls and acknowledges events from a private subscription.
+Scheduled checks cover missed events.
 .PP
 Exactly one instance runs at a time. A later launch forwards the request to
 the running instance and exits.

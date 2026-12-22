@@ -369,7 +369,9 @@ application's runtime files.
   WAL/SHM files aside, and restart. The next successful check becomes a new
   baseline and will not notify about existing messages. Keep the config and
   tokens if you only want a baseline reset.
-- The app requests only `gmail.readonly`. It does not store bodies, does not
+- The default grant is `gmail.readonly`. [Optional inbox events](google-oauth-setup.md#optional-inbox-events)
+  also use Cloud Pub/Sub. The polling estimates above exclude watch, pull,
+  acknowledgement and event-triggered sync traffic. The app does not store bodies, does not
   send telemetry, and has no backend. Google still receives API requests, and
   GNOME's notification service receives the sender, subject, and optional
   snippet for display. Disable previews if lock-screen or notification-history

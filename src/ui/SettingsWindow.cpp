@@ -405,7 +405,11 @@ void SettingsWindow::refreshStatus()
 
     m_lastSync->setText(lastSuccess > 0 ? formatEpoch(lastSuccess)
                                         : QStringLiteral("Never"));
-    m_connection->setText(m_snapshot.value("connection").toString(QStringLiteral("Unknown")));
+    auto connection = m_snapshot.value("connection").toString(QStringLiteral("Unknown"));
+    const auto push = m_snapshot.value("push").toString();
+    if (!push.isEmpty())
+        connection += QStringLiteral(" · Pub/Sub · ") + push;
+    m_connection->setText(connection);
     const bool running = m_snapshot.value("running").toBool();
     const bool checking = m_snapshot.value("checking").toBool();
     const bool online = m_snapshot.value("online").toBool(true);

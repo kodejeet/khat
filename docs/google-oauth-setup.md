@@ -32,7 +32,7 @@ The only file that should contain them is your local
 
 ## What the application requests
 
-The application requests exactly one OAuth scope:
+The default OAuth scope is
 
 ```
 https://www.googleapis.com/auth/gmail.readonly
@@ -44,7 +44,9 @@ reading Gmail messages, but the application deliberately uses only:
 - `users.messages.list` with the inbox/category query;
 - `users.messages.get` in `metadata` format for `From`, `Subject`,
   `internalDate`, labels, and a short `snippet`;
-- `users.getProfile` after authorization to learn the account's email address.
+- `users.getProfile` after authorization to learn the account's email address
+- `users.history.list` for changes since the last successful check
+- `users.watch` for accounts with inbox events enabled
 
 It does not request send, delete, modify, settings, IMAP/SMTP, or full-mailbox
 access. There is no backend server, analytics, or telemetry. The flow uses a
@@ -55,8 +57,7 @@ loopback redirect on `127.0.0.1`; no public callback URL is required.
 1. Open <https://console.cloud.google.com/projectcreate>.
 2. Create a project and select it. The project ID is permanent and does not have
    to match the app name; any ID works.
-3. Keep the project ID and project number for your own reference. The
-   application does not need them.
+3. Keep the project ID and project number for your own reference. Optional inbox events use the project ID.
 
 A personal project is sufficient for this application. If you use a Google
 Workspace account, your administrator may restrict third-party app access or
@@ -90,14 +91,16 @@ navigation varies, but the required settings are the same.
 4. For an External app in **Testing**, add each Gmail address that will
    authorize the app under **Test users**. A test user must be added before
    consent; otherwise Google returns an access error.
-5. Under **Data access** (or **Scopes**), add exactly:
+5. Under **Data access**, add the read-only Gmail scope.
 
    ```
    https://www.googleapis.com/auth/gmail.readonly
    ```
 
-   Do not add broader Gmail scopes. The application rejects any scope other
-   than the exact read-only value.
+   For [optional inbox events](#optional-inbox-events), also add
+   `https://www.googleapis.com/auth/pubsub` in Google Cloud. Leave the
+   local OAuth client scope set to Gmail read-only. Khat requests Pub/Sub
+   access only when you reauthorize an account configured for inbox events.
 
 You do not need to add a web redirect URI. The application uses a Desktop OAuth
 client and an ephemeral loopback port.
@@ -250,7 +253,7 @@ Notes:
 3. It starts a one-shot HTTP listener on `127.0.0.1` with an ephemeral port and
    opens your default browser at Google's authorization endpoint. The app does
    not embed a browser or read browser cookies.
-4. You sign in and grant the single read-only Gmail scope. If the app is
+4. Sign in and grant read-only Gmail access. If the app is
    unverified, Google shows its warning screen first.
 5. Google redirects the browser to the local listener with a code and the
    original `state`. The app rejects a mismatched state, then exchanges the code
@@ -341,3 +344,47 @@ consent result, or keyring item exists in this repository.
   <https://support.google.com/cloud/answer/13463073>
 - Security assessment (CASA):
   <https://support.google.com/cloud/answer/13465431>
+
+## Optional inbox events
+
+Use inbox events with a personal Cloud project and a dedicated
+subscription for each mailbox. The signed-in Google account must be able to
+consume messages on its subscription. The default configuration only polls.
+
+1. Enable the Cloud Pub/Sub API in the project that owns the desktop OAuth client.
+2. Create a private topic such as `khat-gmail` with the default pull subscription
+   `khat-gmail-sub`. Give the Gmail service account
+   `gmail-api-push@system.gserviceaccount.com` the **Pub/Sub Publisher** role
+   on this topic only. Avoid sharing a subscription between devices or users.
+3. Stop the service with `systemctl --user stop khat`. Add the following field
+   inside the existing account object in `~/.config/khat/config.json`, replacing
+   the project ID with your own. Leave the OAuth client file unchanged.
+
+   Set `pubsub_topic` to `projects/your-project-id/topics/khat-gmail`.
+   Keep the account's existing fields, including its ID and email address.
+
+4. Run `systemctl --user start khat` and open **Settings → Accounts → Reauthorize**.
+   Grant both Gmail read-only and `https://www.googleapis.com/auth/pubsub`.
+   The Pub/Sub scope permits management actions subject to the user's Cloud
+   permissions. Khat uses it for pull and acknowledgement only. No service
+   account key, public webhook, gcloud process, or additional daemon is needed.
+5. Check **Settings → Status**. Look for **Pub/Sub · Listening**. The user
+   service journal records the first acknowledged event's timing. A new watch
+   produces a startup event even without new mail. This measures the route from
+   Google publication to acknowledgement. Actual mail delivery also includes
+   Gmail processing, the history fetch and desktop notification delivery.
+
+Gmail publishes an address and history ID. Keep both the topic and subscription
+private. A listener acknowledges the entire batch, including malformed and
+unrelated messages. A valid hint requests an incremental check when the saved
+cursor is behind. Only a successful sync advances that cursor. Khat renews
+the watch daily, pauses on suspend or loss of connectivity and keeps the
+configured polling schedule as a fallback. Delivery times vary.
+
+To go back to polling, remove the field while the service is stopped, restart,
+and reauthorize for Gmail alone. Previously authorized Google access may remain
+until revoked in your Google account. Watch renewals stop. The watch can persist
+until its expiration. Delete unused Cloud resources separately when appropriate.
+
+See Google's [Gmail push setup](https://developers.google.com/workspace/gmail/api/guides/push)
+and [Pub/Sub pull API](https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions/pull).
