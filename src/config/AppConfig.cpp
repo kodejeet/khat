@@ -34,6 +34,9 @@ QStringList validateAppConfig(const AppConfig &config)
     static const QRegularExpression emailPattern(
         QStringLiteral("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"));
 
+    static const QRegularExpression topicPattern(QStringLiteral(
+        R"(\Aprojects/[a-z][a-z0-9-]{4,28}[a-z0-9]/topics/[a-zA-Z][a-zA-Z0-9._~-]{2,250}\z)"));
+    QSet<QString> topics;
     QSet<QString> ids;
     QSet<QString> emails;
     for (const AccountConfig &account : config.accounts) {
@@ -53,6 +56,13 @@ QStringList validateAppConfig(const AppConfig &config)
         }
         emails.insert(normalizedEmail);
 
+        if (!account.pubsubTopic.isEmpty()) {
+            if (!topicPattern.match(account.pubsubTopic).hasMatch()
+                || topics.contains(account.pubsubTopic)) {
+                errors << QStringLiteral("Each Pub/Sub account needs a valid, dedicated topic.");
+            }
+            topics.insert(account.pubsubTopic);
+        }
         if (account.displayName.size() > 256) {
             errors << QStringLiteral("Account %1 display_name is too long.").arg(account.id);
         }

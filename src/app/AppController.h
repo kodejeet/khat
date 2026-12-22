@@ -15,6 +15,7 @@
 #include <memory>
 
 class AccessTokenProvider;
+class GmailPush;
 class NotificationBackend;
 class NotificationDispatcher;
 class NotificationService;
@@ -88,6 +89,9 @@ private:
     void applyConfiguration(const AppConfig &config);
     void setupSleepMonitoring();
     void setupOAuth();
+    void updatePush();
+    void setPushOnline();
+    QString pushStatus() const;
     void logAccountState();
     void requestAddAccount();
     void requestReauthorizeAccount(const QString &accountId);
@@ -114,6 +118,7 @@ private:
     std::unique_ptr<NotificationDispatcher> m_dispatcher;
     std::unique_ptr<PowerMonitor> m_powerMonitor;
     QList<SyncAccountRequest> m_accountRequests;
+    QHash<QString, GmailPush *> m_push;
     QString m_accountMessage;
     QString m_notificationError;
     bool m_accountMessageIsError = false;

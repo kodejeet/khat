@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(khat VERSION 0.1.1 LANGUAGES CXX)
+project(khat VERSION 0.1.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -58,6 +58,8 @@ add_library(khat_core STATIC
     src/config/OAuthClientStore.h
     src/connectivity/ConnectivityMonitor.cpp
     src/connectivity/ConnectivityMonitor.h
+    src/gmail/GmailPush.cpp
+    src/gmail/GmailPush.h
     src/gmail/GmailClient.cpp
     src/gmail/GmailClient.h
     src/gmail/GmailError.h
@@ -123,7 +125,7 @@ qt_add_resources(khat-settings "application-icons"
 )
 
 target_compile_definitions(khat PRIVATE
-    KHAT_VERSION="${PROJECT_VERSION}"
+    KHAT_VERSION="${PROJECT_VERSION}-dev"
 )
 
 target_link_libraries(khat PRIVATE

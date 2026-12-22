@@ -12,6 +12,7 @@ class AccessTokenProvider
 {
 public:
     virtual ~AccessTokenProvider() = default;
+    virtual bool hasPubSubGrant(const QString &) const { return false; }
 
     // Returns false (and clears *token) when the account has no usable token.
     // Implementations must never write tokens to logs or configuration files.

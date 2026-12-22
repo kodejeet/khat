@@ -29,6 +29,15 @@ The `khat` daemon uses QCoreApplication and owns OAuth, Gmail, SQLite
 and notification work. SQLite runs synchronously with a 100 ms lock
 timeout. Network and D-Bus replies arrive asynchronously.
 
+For each account that opts into inbox events and grants Pub/Sub access,
+`AppController` creates one `GmailPush` listener. It reuses the Qt network
+manager. A single outstanding HTTPS request registers or renews the watch,
+waits for a bounded batch of events, or acknowledges a batch. The listener
+caps response size and backs off independently of the regular Gmail timer.
+An event requests the same history sync as **Check now**, including the
+existing account filters, deduplication and one queued follow-up. Scheduled
+checks run even when the listener loses access.
+
 Only `khat-settings` links Qt GUI and Widgets. The daemon starts this
 helper on demand and sends account status and preferences through a
 private pipe. The helper returns actions on a second pipe. The daemon

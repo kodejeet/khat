@@ -90,6 +90,8 @@ bool appConfigFromJson(const QJsonObject &object, AppConfig *config, QStringList
                 readString(accountObject, QStringLiteral("display_name"), &account.displayName,
                            &localErrors);
                 readBool(accountObject, QStringLiteral("enabled"), &account.enabled, &localErrors);
+                readString(accountObject, QStringLiteral("pubsub_topic"), &account.pubsubTopic,
+                           &localErrors);
                 parsed.accounts.append(account);
             }
         }
@@ -136,6 +138,8 @@ QJsonObject appConfigToJson(const AppConfig &config)
         object.insert(QStringLiteral("email"), account.email);
         object.insert(QStringLiteral("display_name"), account.displayName);
         object.insert(QStringLiteral("enabled"), account.enabled);
+        if (!account.pubsubTopic.isEmpty())
+            object.insert(QStringLiteral("pubsub_topic"), account.pubsubTopic);
         accounts.append(object);
     }
     root.insert(QStringLiteral("accounts"), accounts);
