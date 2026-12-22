@@ -173,6 +173,32 @@ AppControllerOptions controllerOptions(const AppPaths &paths, FakeGmailServer &s
     options.syncNetwork = std::make_shared<FixtureNetwork>(server);
     return options;
 }
+// Exercise the real command/snapshot boundary without needing a desktop.
+class SettingsHarness
+{
+public:
+    explicit SettingsHarness(AppController &controller)
+        : m_controller(controller)
+    {
+    }
+
+    bool open()
+    {
+        window = std::make_unique<SettingsWindow>(nullptr, nullptr);
+        QObject::connect(window.get(), &SettingsWindow::commandRequested,
+                         &m_controller, &AppController::handleSettingsCommand);
+        QObject::connect(&m_controller, &AppController::settingsChanged,
+                         window.get(), [this] { window->applySnapshot(m_controller.settingsSnapshot()); });
+        QObject::connect(&m_controller, &AppController::stopping, window.get(), &QWidget::close);
+        if (!window->applySnapshot(m_controller.settingsSnapshot()))
+            return false;
+        window->show();
+        return true;
+    }
+
+    AppController &m_controller;
+    std::unique_ptr<SettingsWindow> window;
+};
 } // namespace
 
 class TestAppController : public QObject
@@ -293,10 +319,11 @@ void TestAppController::startsAuthorizedAccountAndPreservesBaselineAcrossRestart
         QVERIFY(state.baselineDone);
         QVERIFY(state.lastSyncEpoch > 0);
 
-        QVERIFY(controller.showSettings());
-        QVERIFY(controller.settingsWindow());
-        controller.settingsWindow()->close();
-        QVERIFY(!controller.settingsWindow()->isVisible());
+        SettingsHarness ui(controller);
+        QVERIFY(ui.open());
+        QVERIFY(ui.window.get());
+        ui.window.get()->close();
+        QVERIFY(!ui.window.get()->isVisible());
         QVERIFY(controller.scheduler()->isRunning());
         QVERIFY(controller.scheduler()->nextCheckEpoch() > 0);
         controller.shutdown();
@@ -367,10 +394,11 @@ void TestAppController::settingsWindowIsLazyAndStaysReopenable()
     AppController controller(controllerOptions(paths, server), tokens);
     QString error;
     QVERIFY2(controller.initialize(&error), qPrintable(error));
-    QVERIFY(controller.settingsWindow() == nullptr);
+    SettingsHarness ui(controller);
+    QVERIFY(!ui.window);
 
-    QVERIFY(controller.showSettings());
-    SettingsWindow *window = controller.settingsWindow();
+    QVERIFY(ui.open());
+    SettingsWindow *window = ui.window.get();
     QVERIFY(window);
     QVERIFY(window->isVisible());
 
@@ -388,9 +416,10 @@ void TestAppController::settingsWindowIsLazyAndStaysReopenable()
     window->close();
     QVERIFY(!window->isVisible());
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    QVERIFY(!controller.settingsWindow());
-    QVERIFY(controller.showSettings());
-    window = controller.settingsWindow();
+    ui.window.reset();
+    QVERIFY(!ui.window);
+    QVERIFY(ui.open());
+    window = ui.window.get();
     QVERIFY(window->isVisible());
 
     controller.shutdown();
@@ -531,8 +560,9 @@ void TestAppController::oauthAddAccountSavesConfigAndToken()
     QTRY_COMPARE_WITH_TIMEOUT(initial.count(), 1, 5000);
     QCOMPARE(controller.configStore()->config().accounts.size(), 0);
 
-    QVERIFY(controller.showSettings());
-    SettingsWindow *window = controller.settingsWindow();
+    SettingsHarness ui(controller);
+    QVERIFY(ui.open());
+    SettingsWindow *window = ui.window.get();
     auto *add = window->findChild<QPushButton *>(QStringLiteral("addAccountButton"));
     auto *message = window->findChild<QLabel *>(QStringLiteral("accountMessage"));
     QVERIFY(add);
@@ -701,8 +731,9 @@ void TestAppController::oauthInvalidGrantRequiresReauthorization()
     QString token;
     QVERIFY(!manager->accessToken(QStringLiteral("acct-one"), &token));
 
-    QVERIFY(controller.showSettings());
-    auto *message = controller.settingsWindow()->findChild<QLabel *>(
+    SettingsHarness ui(controller);
+    QVERIFY(ui.open());
+    auto *message = ui.window.get()->findChild<QLabel *>(
         QStringLiteral("accountMessage"));
     QVERIFY(message);
     QVERIFY(!message->isHidden());
@@ -756,8 +787,9 @@ void TestAppController::oauthAccountRemovalRevokesAndDeletesToken()
     QTRY_VERIFY_WITH_TIMEOUT(controller.scheduler()->isRunning(), 5000);
     QTRY_COMPARE_WITH_TIMEOUT(checked.count(), 1, 5000);
 
-    QVERIFY(controller.showSettings());
-    SettingsWindow *window = controller.settingsWindow();
+    SettingsHarness ui(controller);
+    QVERIFY(ui.open());
+    SettingsWindow *window = ui.window.get();
     window->setRemovalConfirmation([](const QString &) { return true; });
     auto *tree = window->findChild<QTreeWidget *>(QStringLiteral("accountsTree"));
     auto *remove = window->findChild<QPushButton *>(QStringLiteral("removeAccountButton"));

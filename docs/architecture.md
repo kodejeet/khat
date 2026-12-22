@@ -25,11 +25,16 @@ use, quota, troubleshooting) and [notifications-and-dnd.md](notifications-and-dn
 
 ## Process model
 
-One Qt event loop, no worker threads. Every long-running step (HTTP, D-Bus,
-SQLite) is asynchronous: Qt network replies, `QDBusPendingCallWatcher`, and
-single-shot `QTimer`s feed the loop. A sync therefore never blocks the UI or
-the notification backend, and the process stays idle while it waits for the
-next scheduled check.
+The `khat` daemon uses QCoreApplication and owns OAuth, Gmail, SQLite
+and notification work. SQLite runs synchronously with a 100 ms lock
+timeout. Network and D-Bus replies arrive asynchronously.
+
+Only `khat-settings` links Qt GUI and Widgets. The daemon starts this
+helper on demand and sends account status and preferences through a
+private pipe. The helper returns actions on a second pipe. The daemon
+validates them against the current configuration. OAuth tokens and
+message contents stay out of this protocol. Closing the window ends
+the helper. Ctrl+Q shuts down both processes.
 
 - **Single instance** (`src/app/SingleInstance.{h,cpp}`): the first process
   creates `$XDG_RUNTIME_DIR/khat` (owner-only) and starts a private
@@ -64,17 +69,11 @@ next scheduled check.
 
 1. `AppController` resolves paths (`~/.config/khat`, `~/.local/share/khat`,
    `$XDG_RUNTIME_DIR/khat`) and opens the SQLite state database.
-2. `OAuthManager::loadTokens()` asks to load the tokens for each configured
-   account from Secret Service in parallel.
-3. `applyConfiguration()` computes, per account, whether an access token is
-   available; the scheduler then runs the first check immediately (per
-   account baseline, see below) and schedules the next one by the configured
-   interval.
-4. The single-instance socket and the power monitor are installed so a second
-   launch cannot double-poll, and suspend/resume keeps checks aligned.
-5. `--settings` shows the window; `--check-now` is forwarded to the scheduler;
-   `--background` stays headless. In every mode the settings window survives
-   being closed — polling continues.
+2. OAuth loads saved tokens from Secret Service. A check requested during
+   loading runs with the first check for authorized accounts.
+3. The single-instance socket forwards commands to the daemon. The daemon
+   reports readiness after initialization and command handler registration.
+4. `--settings` opens or focuses the helper. `--background` needs no display.
 
 ## Configuration files
 
@@ -91,7 +90,7 @@ next scheduled check.
 ## OAuth subsystem
 
 `OAuthManager` (`src/auth`) coordinates authorization and token lifetime and
-is the only gate through which UI and scheduler obtain an access token.
+supplies access tokens to the scheduler. The UI never receives them.
 
 - **Authorization**: fresh state + PKCE per attempt, a temporary loopback HTTP
   server (`src/auth/OAuthLoopbackServer.{h,cpp}`, ephemeral port) receives
@@ -137,28 +136,8 @@ Two cooperating classes, plus `BackoffPolicy`.
 
 ### SyncService job state machine (`src/sync/SyncService.cpp`)
 
-Each account gets a `Job` with stages:
-
-```
-                 ┌──────────────────────────────────────────────┐
- history cursor >│  History                                     │
- exists?         │  (users.history.list, messageAdded, INBOX)   │
-      │ no?      └───────────────┬─────────────── 404 ────────┬──────────────────┐
-      ▼                          │ ok                         ▼                  │
- ┌────────────┐                  ▼                    ┌───────────────┐          │
- │  Listing   │◀──────────────────┘                     │ (continue)    │          │
- │ 24 h overlap│        dedupe ↓                        └───────────────┘          │
- └────────────┘                                       ▼                          │
-      │ all pages                            unseen ids only                   │
-      │ profile: capture cursor                                                │
-      ▼                                                                        │
- ┌──────────────┐   metadata ×n   ┌──────────────────────────────────────────┐  │
- │  Metadata    │──────────────▶  │ finalize: INSERT rows, markNotified,     │  │
- │ (messages.get│                 │ advance cursor, emit newMessages         │  │
- │ format=metadata)              └──────────────────────────────────────────┘  │
- └──────────────┘                                                              │
-      baseline path ───────────────────────────────────────────────────────────┘
-```
+Each account has at most one active job. Removing it cancels its pending
+network reply and discards its temporary candidate IDs.
 
 - **History stage (the fast path)**: with a stored cursor
   (`startHistoryId`), one field-masked `users.history.list` call
@@ -173,16 +152,14 @@ Each account gets a `Job` with stages:
   (optionally `-category:updates`), bounded by an `after:` date of the last
   successful sync minus a 24-hour overlap. A baseline records the ids as seen
   *without* fetching metadata — existing mail is never notified retroactively.
-- **Cursor capture**: after every listing-based success (baseline or
-  fallback), one field-masked `users.getProfile` call
-  (`fields=emailAddress,historyId`) stores a fresh cursor. History-based
-  checks carry their cursor in the response and need no extra request.
-- **Metadata stage**: only unseen, still-inbox ids are fetched
-  (`format=metadata`, `metadataHeaders=From&Subject`), and the labels are
-  re-checked client-side so a message that moved to spam/trash/promotions
-  between listing and fetch is not notified. Results and the notification
-  flag are recorded in one atomic `recordMessages` call, and `newMessages`
-  is emitted for the dispatcher.
+- **Cursor capture** uses a field-masked profile read before the first
+  listing page. Saving this cursor only after a successful scan lets the
+  next history request cover arrivals during pagination.
+- **Metadata retrieval** uses a temporary SQLite table of unseen IDs.
+  The client checks the labels again and emits newly inserted messages
+  in groups of up to 32. A failed later group leaves the old cursor in
+  place. The next check skips messages already recorded.
+
 - **Overlaps are safe**: `(account_id, message_id)` deduplicates across
   checks, restarts, and the 24-hour overlap window.
 
@@ -214,8 +191,9 @@ Each account gets a `Job` with stages:
 4. `NotificationService` hands it to the `NotificationBackend`; the production
    backend talks to `org.freedesktop.Notifications` (hints: default timeout,
    "Open in Gmail" action, normal urgency — deliberately not critical, so DND
-   is respected). The success path marks the row `notified`; a failed display
-   does not retry but is logged.
+   is respected). Only a valid notification ID marks delivery. Definite
+   local failures can trigger two in-memory retries. Ambiguous timeouts
+   remain unconfirmed. A desktop service restart clears click mappings.
 
 ## Persistence (`src/state/StateDatabase.{h,cpp}`)
 
@@ -247,7 +225,7 @@ owner-only file permissions, schema in `PRAGMA user_version`:
 
 ## Testing strategy
 
-All behavior is hosted in unit tests (`tests/`, QtTest): 18 targets exercise
+The QtTest suites in `tests/` exercise
 the config store, scheduler (timers/backoff/offline deferral), sync state
 machine, dedupe, notification content/dispatch/backend, connectivity, power
 bridge, single-instance protocol, unix-signal shutdown, OAuth PKCE/loopback/loop

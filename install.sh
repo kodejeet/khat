@@ -16,6 +16,7 @@
 #
 # What gets installed (per user):
 #   $PREFIX/bin/khat
+#   $PREFIX/bin/khat-settings
 #   $PREFIX/share/applications/khat.desktop
 #   $PREFIX/share/systemd/user/khat.service
 #   $PREFIX/share/icons/hicolor/<size>x<size>/apps/khat.png

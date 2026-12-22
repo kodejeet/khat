@@ -8,7 +8,7 @@
 
 #include <QCryptographicHash>
 #include <QDateTime>
-#include <QDesktopServices>
+#include "app/OpenUrl.h"
 #include <QRegularExpression>
 #include <QTimer>
 #include <QUrlQuery>
@@ -58,7 +58,7 @@ OAuthManager::OAuthManager(std::unique_ptr<OAuthTokenStore> tokenStore,
     , m_gmailApiBaseUrl(QStringLiteral("https://gmail.googleapis.com/gmail/v1"))
     , m_clientConfig(defaultOAuthClientConfig())
 {
-    m_browserOpener = [](const QUrl &url) { return QDesktopServices::openUrl(url); };
+    m_browserOpener = [](const QUrl &url) { return openDesktopUrl(url); };
 
     if (m_store) {
         connect(m_store.get(), &OAuthTokenStore::loaded, this,
@@ -173,7 +173,7 @@ void OAuthManager::setBrowserOpener(std::function<bool(const QUrl &)> opener)
     if (opener) {
         m_browserOpener = std::move(opener);
     } else {
-        m_browserOpener = [](const QUrl &url) { return QDesktopServices::openUrl(url); };
+        m_browserOpener = [](const QUrl &url) { return openDesktopUrl(url); };
     }
 }
 

@@ -14,6 +14,7 @@
 #include <QHBoxLayout>
 #include <QHash>
 #include <QHeaderView>
+#include <QJsonArray>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLocale>
@@ -63,6 +64,20 @@ SettingsWindow::SettingsWindow(ConfigStore *config, StateDatabase *state, QWidge
     resize(700, 500);
     buildUi();
     installQuitShortcut();
+    m_accountMessage->setTextFormat(Qt::PlainText);
+    m_lastError->setTextFormat(Qt::PlainText);
+    if (!m_config) {
+        connect(this, &SettingsWindow::addAccountRequested, this, [this] {
+            emit commandRequested({{"action", "add"}});
+        });
+        connect(this, &SettingsWindow::reauthorizeAccountRequested, this,
+                [this](const QString &id) {
+            emit commandRequested({{"action", "reauthorize"}, {"id", id}});
+        });
+        connect(this, &SettingsWindow::quitRequested, this, [this] {
+            emit commandRequested({{"action", "quit"}});
+        });
+    }
     populateNotifications();
     populateAccounts();
     refreshStatus();
@@ -316,13 +331,32 @@ void SettingsWindow::setAccountMessage(const QString &message, bool error)
     m_accountMessage->setVisible(!message.isEmpty());
 }
 
+bool SettingsWindow::applySnapshot(const QJsonObject &snapshot)
+{
+    QStringList errors;
+    if (m_config || snapshot.value("version").toInt() != 1
+        || !snapshot.value("config").isObject()
+        || !appConfigFromJson(snapshot.value("config").toObject(), &m_remoteConfig, &errors))
+        return false;
+    const bool preferencesChanged = m_snapshot.value("config") != snapshot.value("config");
+    m_snapshot = snapshot;
+    setAuthorizationBusy(snapshot.value("busy").toBool());
+    setAccountMessage(snapshot.value("message").toString(), snapshot.value("error").toBool());
+    if (preferencesChanged || snapshot.value("error").toBool())
+        populateNotifications();
+    populateAccounts();
+    refreshStatus();
+    return true;
+}
+
 void SettingsWindow::populateNotifications()
 {
-    if (!m_config) {
+    if (!m_config && m_snapshot.isEmpty()) {
         return;
     }
 
-    const NotificationConfig notifications = m_config->config().notifications;
+    const auto &notifications = m_config ? m_config->config().notifications
+                                         : m_remoteConfig.notifications;
     const QSignalBlocker enabledBlocker(m_notificationsEnabled);
     const QSignalBlocker intervalBlocker(m_pollInterval);
     const QSignalBlocker updatesBlocker(m_includeUpdates);
@@ -353,9 +387,19 @@ void SettingsWindow::populateAccounts()
         }
     }
 
+    for (const auto &entry : m_snapshot.value("states").toArray()) {
+        const auto obj = entry.toObject();
+        AccountState state;
+        state.accountId = obj.value("id").toString();
+        state.lastSyncEpoch = obj.value("last").toInteger();
+        state.baselineDone = obj.value("baseline").toBool();
+        state.lastError = obj.value("error").toString();
+        states.insert(state.accountId, state);
+    }
+
     QTreeWidgetItem *selectedItem = nullptr;
-    if (m_config) {
-        const QList<AccountConfig> accounts = m_config->config().accounts;
+    if (m_config || !m_snapshot.isEmpty()) {
+        const auto &accounts = m_config ? m_config->config().accounts : m_remoteConfig.accounts;
         for (const AccountConfig &account : accounts) {
             QString label = account.displayName.isEmpty() ? account.email
                                                          : account.displayName;
@@ -421,8 +465,14 @@ void SettingsWindow::refreshStatus()
         return;
     }
 
-    qint64 lastSuccess = 0;
-    QString lastError;
+    qint64 lastSuccess = m_snapshot.value("success").toInteger();
+    QString lastError = m_snapshot.value("lastError").toString();
+    for (const auto &entry : m_snapshot.value("states").toArray()) {
+        const auto state = entry.toObject();
+        lastSuccess = qMax(lastSuccess, state.value("last").toInteger());
+        if (lastError.isEmpty())
+            lastError = state.value("error").toString();
+    }
     if (m_state) {
         const QList<AccountState> states = m_state->accountStates();
         for (const AccountState &state : states) {
@@ -443,26 +493,24 @@ void SettingsWindow::refreshStatus()
     m_lastSync->setText(lastSuccess > 0 ? formatEpoch(lastSuccess)
                                         : QStringLiteral("Never"));
     m_connection->setText(m_connectivity ? m_connectivity->stateText()
-                                         : QStringLiteral("Unknown"));
-
-    if (!m_scheduler) {
+        : m_snapshot.value("connection").toString(QStringLiteral("Unknown")));
+    const bool running = m_scheduler ? m_scheduler->isRunning()
+                                     : m_snapshot.value("running").toBool();
+    const bool checking = m_scheduler ? m_scheduler->isCheckRunning()
+                                      : m_snapshot.value("checking").toBool();
+    const bool online = m_connectivity ? m_connectivity->isOnline()
+                                       : m_snapshot.value("online").toBool(true);
+    const qint64 next = m_scheduler ? m_scheduler->nextCheckEpoch()
+                                    : m_snapshot.value("next").toInteger();
+    if (!m_scheduler && !running)
         m_nextCheck->setText(QStringLiteral("Not running"));
-        m_checkNow->setEnabled(false);
-    } else if (m_scheduler->nextCheckEpoch() > 0) {
-        m_nextCheck->setText(formatEpoch(m_scheduler->nextCheckEpoch()));
-        m_checkNow->setEnabled(m_scheduler->isRunning()
-                               && !m_scheduler->isCheckRunning()
-                               && (!m_connectivity || m_connectivity->isOnline()));
-    } else if (m_scheduler->isRunning() && m_connectivity
-               && !m_connectivity->isOnline()) {
+    else if (next > 0)
+        m_nextCheck->setText(formatEpoch(next));
+    else if (running && !online)
         m_nextCheck->setText(QStringLiteral("Deferred until online"));
-        m_checkNow->setEnabled(false);
-    } else {
+    else
         m_nextCheck->setText(QStringLiteral("Not scheduled"));
-        m_checkNow->setEnabled(m_scheduler->isRunning()
-                               && !m_scheduler->isCheckRunning()
-                               && (!m_connectivity || m_connectivity->isOnline()));
-    }
+    m_checkNow->setEnabled(running && !checking && online);
 
     m_lastError->setText(lastError.isEmpty() ? QStringLiteral("None") : lastError.left(500));
 }
@@ -483,16 +531,21 @@ void SettingsWindow::updateAccountButtons()
 
 void SettingsWindow::saveNotificationSettings()
 {
-    if (!m_config || !m_notificationsEnabled || !m_pollInterval || !m_includeUpdates
+    if ((!m_config && m_snapshot.isEmpty()) || !m_notificationsEnabled || !m_pollInterval || !m_includeUpdates
         || !m_showPreview) {
         return;
     }
 
-    AppConfig config = m_config->config();
+    AppConfig config = m_config ? m_config->config() : m_remoteConfig;
     config.notifications.enabled = m_notificationsEnabled->isChecked();
     config.notifications.pollIntervalMinutes = m_pollInterval->value();
     config.notifications.includeUpdates = m_includeUpdates->isChecked();
     config.notifications.showPreview = m_showPreview->isChecked();
+    if (!m_config) {
+        emit commandRequested({{"action", "notifications"},
+                               {"notifications", appConfigToJson(config).value("notifications")}});
+        return;
+    }
 
     QString error;
     if (!m_config->save(config, &error)) {
@@ -518,6 +571,10 @@ void SettingsWindow::updateIntervalHint()
 
 void SettingsWindow::checkNow()
 {
+    if (!m_snapshot.isEmpty()) {
+        emit commandRequested({{"action", "check"}});
+        return;
+    }
     if (!m_scheduler) {
         return;
     }
@@ -544,7 +601,7 @@ QString SettingsWindow::selectedAccountId() const
 
 void SettingsWindow::removeSelectedAccount()
 {
-    if (!m_config) {
+    if (!m_config && m_snapshot.isEmpty()) {
         return;
     }
     const QString accountId = selectedAccountId();
@@ -553,7 +610,8 @@ void SettingsWindow::removeSelectedAccount()
     }
 
     QString email;
-    for (const AccountConfig &account : m_config->config().accounts) {
+    const auto &accounts = m_config ? m_config->config().accounts : m_remoteConfig.accounts;
+    for (const AccountConfig &account : accounts) {
         if (account.id == accountId) {
             email = account.email;
             break;
@@ -573,7 +631,10 @@ void SettingsWindow::removeSelectedAccount()
                        QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
             == QMessageBox::Yes;
     }
-    if (!confirmed) {
+    if (!confirmed)
+        return;
+    if (!m_config) {
+        emit commandRequested({{"action", "remove"}, {"id", accountId}});
         return;
     }
 

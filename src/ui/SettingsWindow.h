@@ -2,6 +2,7 @@
 
 #include "config/AppConfig.h"
 
+#include <QJsonObject>
 #include <QWidget>
 
 #include <functional>
@@ -37,8 +38,10 @@ public:
     void setAccountMessage(const QString &message, bool error = false);
 
     void refresh();
+    bool applySnapshot(const QJsonObject &snapshot);
 
 signals:
+    void commandRequested(const QJsonObject &command);
     void configurationChanged(const AppConfig &config);
     void addAccountRequested();
     void reauthorizeAccountRequested(const QString &accountId);
@@ -63,6 +66,8 @@ private:
     void populateAccounts();
     QString selectedAccountId() const;
 
+    QJsonObject m_snapshot;
+    AppConfig m_remoteConfig;
     ConfigStore *m_config;
     StateDatabase *m_state;
     SyncScheduler *m_scheduler = nullptr;

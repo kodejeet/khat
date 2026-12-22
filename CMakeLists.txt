@@ -75,8 +75,8 @@ add_library(khat_core STATIC
     src/sync/SyncScheduler.h
     src/sync/SyncService.cpp
     src/sync/SyncService.h
-    src/ui/SettingsWindow.cpp
-    src/ui/SettingsWindow.h
+    src/app/SettingsProcess.cpp
+    src/app/SettingsProcess.h
 )
 
 target_include_directories(khat_core PUBLIC
@@ -86,17 +86,22 @@ target_include_directories(khat_core PUBLIC
 target_link_libraries(khat_core PUBLIC
     Qt6::Core
     Qt6::DBus
-    Qt6::Gui
     Qt6::Network
     Qt6::Sql
-    Qt6::Widgets
 )
 
 qt_add_executable(khat
     src/main.cpp
 )
 
-qt_add_resources(khat "application-icons"
+add_library(khat_ui STATIC src/ui/SettingsWindow.cpp src/ui/SettingsWindow.h)
+target_link_libraries(khat_ui PUBLIC khat_core Qt6::Widgets)
+
+qt_add_executable(khat-settings src/ui/settings_main.cpp)
+target_link_libraries(khat-settings PRIVATE khat_ui)
+add_dependencies(khat khat-settings)
+
+qt_add_resources(khat-settings "application-icons"
     PREFIX "/icons"
     BASE "assets/icons"
     FILES
@@ -117,14 +122,12 @@ target_compile_definitions(khat PRIVATE
 target_link_libraries(khat PRIVATE
     khat_core
     Qt6::Core
-    Qt6::Gui
     Qt6::Network
     Qt6::Sql
-    Qt6::Widgets
     Qt6::DBus
 )
 
-install(TARGETS khat
+install(TARGETS khat khat-settings
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 

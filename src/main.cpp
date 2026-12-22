@@ -1,20 +1,17 @@
 #include "app/AppController.h"
+#include "app/SettingsProcess.h"
 #include "app/SingleInstance.h"
 #include "app/UnixSignalHandler.h"
 #include "config/AppPaths.h"
 
-#include <QApplication>
+#include <QCoreApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QIcon>
-#include <QLoggingCategory>
 #include <QLocalSocket>
-#include <QSessionManager>
-#include <QSize>
 #include <QTextStream>
 #include <QThread>
 
@@ -46,42 +43,6 @@ int fail(const QString &message)
     return 1;
 }
 
-QIcon applicationIcon()
-{
-    const QIcon themed = QIcon::fromTheme(QStringLiteral("khat"));
-    if (!themed.isNull()) {
-        return themed;
-    }
-
-    QIcon fallback;
-    for (const int size : {16, 24, 32, 48, 64, 128, 256, 512}) {
-        fallback.addFile(QStringLiteral(":/icons/khat-%1.png").arg(size),
-                         QSize(size, size));
-    }
-    return fallback;
-}
-
-// The xdg-desktop-portal app registry rejects the registration of further
-// instances whose application ID is already claimed, and Qt prints that
-// warning on every secondary launch. It is expected and harmless here.
-QtMessageHandler previousMessageHandler = nullptr;
-
-void messageFilter(QtMsgType type, const QMessageLogContext &context,
-                   const QString &message)
-{
-    if (message.contains(QStringLiteral("Failed to register with host portal"))) {
-        return;
-    }
-    if (previousMessageHandler) {
-        previousMessageHandler(type, context, message);
-    }
-}
-
-void installPortalNoiseFilter()
-{
-    previousMessageHandler = qInstallMessageHandler(&messageFilter);
-}
-
 bool runningUnderSystemdUnit()
 {
     return qEnvironmentVariableIsSet("INVOCATION_ID");
@@ -96,7 +57,8 @@ void confirmDetachedLaunch(qint64 pid)
     }
     ::signal(SIGPIPE, SIG_IGN);
     const QByteArray payload = QByteArrayLiteral("K") + QByteArray::number(pid) + '\n';
-    (void)::write(descriptor, payload.constData(), static_cast<size_t>(payload.size()));
+    while (::write(descriptor, payload.constData(), static_cast<size_t>(payload.size())) < 0
+           && errno == EINTR) {}
     ::close(descriptor);
     ::unsetenv(kReadinessFdEnv);
 }
@@ -108,7 +70,7 @@ void reportDetachedLaunchFailure()
         return;
     }
     ::signal(SIGPIPE, SIG_IGN);
-    (void)::write(descriptor, "E", 1);
+    while (::write(descriptor, "E", 1) < 0 && errno == EINTR) {}
     ::close(descriptor);
 }
 
@@ -314,17 +276,10 @@ int stopKhat(const AppPaths &paths)
 
 int main(int argc, char *argv[])
 {
-    installPortalNoiseFilter();
-
-    QApplication app(argc, argv);
+    QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("khat"));
     QCoreApplication::setApplicationVersion(QStringLiteral(KHAT_VERSION));
     QCoreApplication::setOrganizationName(QStringLiteral("khat"));
-    QGuiApplication::setApplicationDisplayName(QStringLiteral("khat"));
-    QGuiApplication::setDesktopFileName(QStringLiteral("khat"));
-    QApplication::setQuitOnLastWindowClosed(false);
-    app.setWindowIcon(applicationIcon());
-
     QCommandLineParser parser;
     parser.setApplicationDescription(
         QStringLiteral("khat: minimal native Gmail notifications for GNOME"));
@@ -445,8 +400,6 @@ int main(int argc, char *argv[])
         return 0;
     }
 
-    // The detached child reports readiness to its launcher, if there is one.
-    confirmDetachedLaunch(app.applicationPid());
     // Local-socket writes must not kill the daemon when a reader vanished.
     ::signal(SIGPIPE, SIG_IGN);
 
@@ -462,13 +415,15 @@ int main(int argc, char *argv[])
 
     QString initializationError;
     if (!controller.initialize(&initializationError)) {
+        reportDetachedLaunchFailure();
         return fail(initializationError);
     }
 
+    SettingsProcess settings(&controller);
     instance.setCommandHandler(
-        [&controller](const QString &command, QString *message) {
+        [&controller, &settings](const QString &command, QString *message) {
             if (command == QStringLiteral("show-settings")) {
-                if (!controller.showSettings()) {
+                if (!settings.open()) {
                     if (message) {
                         *message = QStringLiteral("The settings window is unavailable.");
                     }
@@ -489,13 +444,13 @@ int main(int argc, char *argv[])
                 // Exactly the Ctrl+Q/SIGTERM sequence: regular shutdown,
                 // then leave the event loop.
                 controller.shutdown();
-                qGuiApp->quit();
+                qApp->quit();
                 return true;
             }
             if (command == QStringLiteral("ping")) {
                 if (message) {
                     *message = QStringLiteral("khat is already running (PID %1).")
-                                   .arg(qGuiApp->applicationPid());
+                                   .arg(qApp->applicationPid());
                 }
                 return true;
             }
@@ -513,13 +468,10 @@ int main(int argc, char *argv[])
                      });
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &controller,
                      &AppController::shutdown);
-    QObject::connect(&app, &QGuiApplication::commitDataRequest, &app,
-                     [&controller](QSessionManager &) { controller.shutdown(); });
-    QObject::connect(&app, &QGuiApplication::saveStateRequest, &app,
-                     [&controller](QSessionManager &) { controller.shutdown(); });
+    confirmDetachedLaunch(app.applicationPid());
 
     if (mode == RunMode::Settings) {
-        if (!controller.showSettings()) {
+        if (!settings.open()) {
             return fail(QStringLiteral("The settings window could not be opened."));
         }
     } else if (mode == RunMode::CheckNow) {

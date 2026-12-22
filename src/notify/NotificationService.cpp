@@ -2,7 +2,7 @@
 
 #include "notify/NotificationBackend.h"
 
-#include <QDesktopServices>
+#include "app/OpenUrl.h"
 
 NotificationService::NotificationService(NotificationBackend *backend, QObject *parent)
     : QObject(parent)
@@ -63,7 +63,7 @@ void NotificationService::handleActivated(const QString &urlText)
         return;
     }
 
-    const bool opened = m_urlOpener ? m_urlOpener(url) : QDesktopServices::openUrl(url);
+    const bool opened = m_urlOpener ? m_urlOpener(url) : openDesktopUrl(url);
     if (!opened) {
         emit urlOpenFailed(url);
     }

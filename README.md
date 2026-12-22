@@ -27,8 +27,8 @@ instead of waiting for the search index to catch up.</p>
   <img src="https://img.shields.io/badge/Ubuntu-24.10%2B-E95420.svg" alt="Ubuntu 24.10 or newer">
 </p>
 
-- **Small and native** — one C++/Qt 6 binary; no browser processes, no Electron,
-  roughly 34 MiB idle RSS
+- **Small and native** — a C++/Qt 6 background process with a separate
+  Settings window that loads only when opened
 - **Low-frequency, but instant on demand** — background checks default to every
   3 hours (configurable 5 min – 24 h), and a manual check is immediate because
   khat reads Gmail's change feed instead of waiting for search indexing
@@ -126,7 +126,7 @@ khat --check-now    # tell a running instance to check and notify immediately
 khat --exit         # stop all khat instances of the current user
 ```
 
-Only one instance runs at a time; a second launch forwards to the first.
+One daemon handles all accounts. Further launches forward commands to it.
 
 ## Documentation
 

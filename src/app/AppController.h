@@ -20,7 +20,6 @@ class NotificationDispatcher;
 class NotificationService;
 class OAuthManager;
 class PowerMonitor;
-class SettingsWindow;
 
 struct AppControllerOptions
 {
@@ -54,7 +53,8 @@ public:
     // Rebuilds account requests after authorization/token changes.
     void reloadAccounts();
 
-    bool showSettings();
+    QJsonObject settingsSnapshot();
+    void handleSettingsCommand(const QJsonObject &command);
     bool checkNow(QString *message = nullptr);
 
     bool isSuspended() const { return m_suspended; }
@@ -72,13 +72,14 @@ public:
     ConnectivityMonitor *connectivityMonitor() { return &m_connectivity; }
     SyncScheduler *scheduler() { return &m_scheduler; }
     OAuthManager *oauthManager() const { return m_oauthManager.get(); }
-    SettingsWindow *settingsWindow() const { return m_settingsWindow; }
 
 public slots:
     void suspend();
     void resume();
 
 signals:
+    void stopping();
+    void settingsChanged();
     void addAccountRequested();
     void reauthorizeAccountRequested(const QString &accountId);
     void accountRemoved(const QString &accountId);
@@ -112,7 +113,6 @@ private:
     std::unique_ptr<NotificationService> m_notificationService;
     std::unique_ptr<NotificationDispatcher> m_dispatcher;
     std::unique_ptr<PowerMonitor> m_powerMonitor;
-    SettingsWindow *m_settingsWindow = nullptr;
     QList<SyncAccountRequest> m_accountRequests;
     QString m_accountMessage;
     bool m_accountMessageIsError = false;

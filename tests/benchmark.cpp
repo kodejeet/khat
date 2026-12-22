@@ -2,7 +2,7 @@
 #include "auth/AccessTokenProvider.h"
 #include "support/FakeGmailServer.h"
 
-#include <QApplication>
+#include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QTemporaryDir>
@@ -31,7 +31,7 @@ static void sample(const char *phase)
 
 int main(int argc, char **argv)
 {
-    QApplication app(argc, argv);
+    QCoreApplication app(argc, argv);
     QTemporaryDir dir;
     FakeGmailServer server;
     if (!dir.isValid() || !server.start())

@@ -28,10 +28,9 @@ all enabled accounts that have an access token.
    falls back to listing matching messages from the last successful
    synchronization minus a 24-hour overlap. Only unseen IDs get one metadata
    request each. New rows are inserted before notifications are dispatched.
-4. **History cursor capture.** After any listing-based check (the baseline or
-   a 404 fallback) succeeds, the app performs one field-masked profile read to
-   learn the current `historyId` and stores it. History-based checks advance
-   the cursor from the change feed itself and need no extra request.
+4. **History cursor capture.** Before listing messages, the app fetches
+   the current `historyId` and commits it after a successful scan. History
+   checks use the cursor from the final page of the change feed.
 5. **Notification.** A new matching message produces one notification. A
    message ID is unique per account, so repeated checks and restarts do not
    notify twice.
@@ -124,15 +123,15 @@ automated tests use fake OAuth endpoints and do not make these requests.
 
 ### Memory
 
-The application is one Qt process. On the tested system, with no accounts and
-an offscreen Qt platform, idle RSS measured approximately **34,640 KiB
-(33.8 MiB)**. This includes shared Qt library pages and is a rough baseline, not
-a guarantee for a live GNOME session. A sync holds at most the current page of
-message IDs and metadata; full bodies and attachments are never downloaded.
+The resident process is `khat`. With Settings open, count the separate
+`khat-settings` process too. Compare PSS in `/proc/<pid>/smaps_rollup`
+under the same conditions. RSS counts shared libraries in full for each
+process. The [local benchmark](../tests/BENCHMARK.md) includes fake mail
+and a temporary database, so measure the installed daemon separately.
 
-No CPU benchmark is claimed. Between checks the process is event-driven: a
-single-shot scheduler timer, the Qt event loop, D-Bus connections, and an
-optional settings window. It does not busy-loop.
+A sync stages candidate IDs in a temporary SQLite table and handles up to
+32 metadata records per batch. Between checks, timers and D-Bus events
+drive the daemon. Closing Settings releases the GUI process.
 
 ### Disk
 
@@ -296,8 +295,9 @@ Check, in order:
 
 The app uses normal urgency and does not bypass Do Not Disturb. See
 [Notifications and Do Not Disturb](notifications-and-dnd.md). Notification
-failures are logged but do not stop polling; a message whose delivery failed is
-marked seen and is not automatically retried.
+failures leave polling active. Definite local failures may be retried after
+2 and 10 seconds while the daemon is running. A timeout may mean the
+desktop already displayed the message, so the app avoids retrying it.
 
 ### Duplicate notifications
 
@@ -313,7 +313,7 @@ email content.
 
 The click action opens
 `https://mail.google.com/mail/?authuser=<account>#inbox/<message-id>` through the
-desktop's default URL handler. Verify a default browser is configured and that
+`xdg-open`. Verify a default browser is configured and that
 the browser can open Gmail. The app validates that the URL host is
 `mail.google.com`; it does not open arbitrary links from messages.
 

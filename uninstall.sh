@@ -56,7 +56,7 @@ fi
 # ---------------------------------------------------------------------------
 SIZES="16 22 24 32 48 64 128 256 512"
 log "Removing files under $PREFIX"
-rm -fv "$PREFIX/bin/khat"
+rm -fv "$PREFIX/bin/khat" "$PREFIX/bin/khat-settings"
 rm -fv "$PREFIX/share/applications/khat.desktop"
 rm -fv "$PREFIX/share/systemd/user/khat.service"
 for size in $SIZES; do

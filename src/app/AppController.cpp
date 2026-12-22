@@ -8,11 +8,11 @@
 #include "notify/NotificationBackend.h"
 #include "notify/NotificationDispatcher.h"
 #include "notify/NotificationService.h"
-#include "ui/SettingsWindow.h"
 
 #include <QDateTime>
 #include <QDebug>
-#include <QGuiApplication>
+#include <QCoreApplication>
+#include <QJsonArray>
 
 #include <algorithm>
 #include <utility>
@@ -86,8 +86,6 @@ AppController::AppController(
 AppController::~AppController()
 {
     shutdown();
-    delete m_settingsWindow;
-    m_settingsWindow = nullptr;
 }
 
 bool AppController::initialize(QString *error)
@@ -164,9 +162,7 @@ void AppController::shutdown()
         return;
     }
     m_scheduler.stop();
-    if (m_settingsWindow) {
-        m_settingsWindow->hide();
-    }
+    emit stopping();
     m_initialized = false;
 }
 
@@ -230,11 +226,7 @@ void AppController::setupOAuth()
         showAccountMessage(
             QStringLiteral("Waiting for Google authorization in your browser..."));
     });
-    connect(manager, &OAuthManager::authorizationBusyChanged, this, [this](bool busy) {
-        if (m_settingsWindow) {
-            m_settingsWindow->setAuthorizationBusy(busy);
-        }
-    });
+    connect(manager, &OAuthManager::authorizationBusyChanged, this, &AppController::settingsChanged);
     connect(manager, &OAuthManager::authorizationFinished, this,
             &AppController::handleAuthorizationFinished);
     connect(manager, &OAuthManager::authorizationFailed, this,
@@ -287,9 +279,7 @@ void AppController::setupOAuth()
                             .arg(warning),
                         true);
                 }
-                if (m_settingsWindow) {
-                    m_settingsWindow->refresh();
-                }
+                emit settingsChanged();
             });
     connect(&m_sync, &SyncService::syncFinished, this,
             &AppController::handleSyncFinished);
@@ -395,9 +385,7 @@ void AppController::handleAuthorizationFinished(const QString &accountId,
                              << stateError;
     }
     applyConfiguration(config);
-    if (m_settingsWindow) {
-        m_settingsWindow->refresh();
-    }
+    emit settingsChanged();
     if (added) {
         showAccountMessage(QStringLiteral("Added %1. The first synchronization runs "
                                           "without notifications.")
@@ -431,9 +419,7 @@ void AppController::handleAuthorizationRequired(const QString &accountId,
         qWarning().noquote() << "Could not record the authorization error:" << stateError;
     }
     applyConfiguration(m_config.config());
-    if (m_settingsWindow) {
-        m_settingsWindow->refresh();
-    }
+    emit settingsChanged();
     showAccountMessage(
         QStringLiteral("Google authorization for %1 expired. Select the account in the "
                        "Accounts tab and use Reauthorize to sign in again. (%2)")
@@ -472,9 +458,7 @@ void AppController::showAccountMessage(const QString &message, bool error)
 {
     m_accountMessage = message;
     m_accountMessageIsError = error;
-    if (m_settingsWindow) {
-        m_settingsWindow->setAccountMessage(message, error);
-    }
+    emit settingsChanged();
 }
 
 QString AppController::emailForAccount(const QString &accountId) const
@@ -651,56 +635,74 @@ bool AppController::checkNow(QString *message)
     return true;
 }
 
-bool AppController::showSettings()
+QJsonObject AppController::settingsSnapshot()
 {
-    if (!m_initialized) {
-        return false;
+    // Never serialize the scheduler's requests. They carry bearer tokens.
+    QJsonArray states;
+    for (const auto &state : m_state.accountStates()) {
+        states.append(QJsonObject{{"id", state.accountId}, {"last", state.lastSyncEpoch},
+                                  {"baseline", state.baselineDone},
+                                  {"error", state.lastError.left(500)}});
     }
+    return {{"version", 1}, {"config", appConfigToJson(m_config.config())},
+            {"states", states}, {"busy", m_oauthManager && m_oauthManager->isAuthorizing()},
+            {"message", m_accountMessage.left(1024)}, {"error", m_accountMessageIsError},
+            {"online", m_connectivity.isOnline()}, {"connection", m_connectivity.stateText()},
+            {"next", m_scheduler.nextCheckEpoch()}, {"success", m_scheduler.lastSuccessEpoch()},
+            {"lastError", m_scheduler.lastError().left(500)}, {"running", m_scheduler.isRunning()},
+            {"checking", m_scheduler.isCheckRunning()}};
+}
 
-    // Closing a settings window releases its widgets and model. A pending
-    // deferred deletion must not invalidate a newly reopened window.
-    if (!m_settingsWindow || !m_settingsWindow->isVisible()) {
-        m_settingsWindow = new SettingsWindow(&m_config, &m_state);
-        m_settingsWindow->setAttribute(Qt::WA_QuitOnClose, false);
-        m_settingsWindow->setAttribute(Qt::WA_DeleteOnClose);
-        connect(m_settingsWindow, &QObject::destroyed, this, [this](QObject *window) {
-            if (m_settingsWindow == window)
-                m_settingsWindow = nullptr;
-        });
-        m_settingsWindow->setScheduler(&m_scheduler);
-        m_settingsWindow->setConnectivityMonitor(&m_connectivity);
-
-        connect(m_settingsWindow, &SettingsWindow::configurationChanged, this,
-                [this](const AppConfig &config) {
-                    applyConfiguration(config);
-                });
-        connect(m_settingsWindow, &SettingsWindow::addAccountRequested, this,
-                &AppController::requestAddAccount);
-        connect(m_settingsWindow, &SettingsWindow::reauthorizeAccountRequested, this,
-                &AppController::requestReauthorizeAccount);
-        connect(m_settingsWindow, &SettingsWindow::accountRemoved, this,
-                &AppController::handleAccountRemoval);
-        // Ctrl+Q quits the whole application: stop the background work first
-        // so the shutdown path is the regular one, then leave the event loop.
-        connect(m_settingsWindow, &SettingsWindow::quitRequested, this, [this] {
-            shutdown();
-            qGuiApp->quit();
-        });
+void AppController::handleSettingsCommand(const QJsonObject &command)
+{
+    if (!m_initialized)
+        return;
+    const QString action = command.value("action").toString();
+    const QString id = command.value("id").toString();
+    QString error;
+    if (action == "add") {
+        requestAddAccount();
+    } else if (action == "reauthorize" && !emailForAccount(id).isEmpty()) {
+        requestReauthorizeAccount(id);
+    } else if (action == "check") {
+        if (!checkNow(&error))
+            showAccountMessage(error, true);
+    } else if (action == "quit") {
+        shutdown();
+        QCoreApplication::quit();
+        return;
+    } else if (action == "notifications" || action == "remove") {
+        // Merge with the latest state so a delayed UI action cannot erase an
+        // account added while the user was editing preferences.
+        auto config = m_config.config();
+        if (action == "remove") {
+            if (id.isEmpty() || (m_oauthManager && m_oauthManager->isAuthorizing()))
+                return;
+            if (!config.accounts.removeIf([&](const auto &a) { return a.id == id; }))
+                return;
+        } else {
+            auto data = appConfigToJson(config);
+            const auto preferences = command.value("notifications").toObject();
+            data.insert("notifications", preferences);
+            QStringList errors;
+            if (!preferences.contains("enabled") || !preferences.contains("show_preview")
+                || !preferences.contains("include_updates")
+                || !preferences.contains("poll_interval_minutes")
+                || !appConfigFromJson(data, &config, &errors)) {
+                showAccountMessage(QStringLiteral("Invalid notification settings."), true);
+                return;
+            }
+        }
+        if (!m_config.save(config, &error)) {
+            showAccountMessage(error, true);
+            return;
+        }
+        applyConfiguration(config);
+        if (action == "remove") {
+            handleAccountRemoval(id);
+            if (!m_state.deleteAccount(id, &error))
+                showAccountMessage(error, true);
+        }
     }
-
-    if (m_oauthManager) {
-        m_settingsWindow->setAuthorizationBusy(m_oauthManager->isAuthorizing());
-    }
-    if (!m_accountMessage.isEmpty()) {
-        m_settingsWindow->setAccountMessage(m_accountMessage, m_accountMessageIsError);
-    }
-    m_settingsWindow->refresh();
-    if (m_settingsWindow->isMinimized()) {
-        m_settingsWindow->showNormal();
-    } else {
-        m_settingsWindow->show();
-    }
-    m_settingsWindow->raise();
-    m_settingsWindow->activateWindow();
-    return true;
+    emit settingsChanged();
 }
