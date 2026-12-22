@@ -289,6 +289,9 @@ int main(int argc, char *argv[])
     QCommandLineOption settingsOption(
         {QStringLiteral("s"), QStringLiteral("settings")},
         QStringLiteral("Open the settings window (default)."));
+    QCommandLineOption closeSettingsOption(
+        QStringLiteral("close-settings"),
+        QStringLiteral("Close Settings and keep checking mail in the background."));
     QCommandLineOption backgroundOption(
         {QStringLiteral("b"), QStringLiteral("background")},
         QStringLiteral("Run without a window: detached from the terminal unless "
@@ -304,14 +307,14 @@ int main(int argc, char *argv[])
         {QStringLiteral("f"), QStringLiteral("foreground")},
         QStringLiteral("With --background: do not detach (this is how the systemd "
                        "unit runs khat)."));
-    parser.addOptions({settingsOption, backgroundOption, checkNowOption, exitOption,
-                       foregroundOption});
+    parser.addOptions({settingsOption, closeSettingsOption, backgroundOption,
+                       checkNowOption, exitOption, foregroundOption});
     parser.process(app);
 
     const int selectedModes = parser.isSet(settingsOption) + parser.isSet(backgroundOption)
-        + parser.isSet(checkNowOption) + parser.isSet(exitOption);
+        + parser.isSet(checkNowOption) + parser.isSet(exitOption) + parser.isSet(closeSettingsOption);
     if (selectedModes > 1) {
-        return fail(QStringLiteral("--settings, --background, --check-now, and --exit "
+        return fail(QStringLiteral("--settings, --close-settings, --background, --check-now, and --exit "
                                    "are mutually exclusive."));
     }
     if (parser.isSet(foregroundOption) && !parser.isSet(backgroundOption)) {
@@ -333,10 +336,19 @@ int main(int argc, char *argv[])
         return stopKhat(paths);
     }
 
+    SingleInstance instance(paths.runtimeDir);
+    if (parser.isSet(closeSettingsOption)) {
+        // Closing a window must never start a new daemon.
+        if (!QFileInfo::exists(instance.socketPath()))
+            return 0;
+        QString error;
+        return instance.sendCommand(QStringLiteral("close-settings"), nullptr, &error)
+            ? 0 : fail(error);
+    }
+
     // A manual --background launch detaches so the terminal prompt returns.
     // A systemd unit runs khat as its own main process (no detach), and the
     // detached child itself must not re-exec a third time.
-    SingleInstance instance(paths.runtimeDir);
     if (mode == RunMode::Background && !parser.isSet(foregroundOption)
         && !runningUnderSystemdUnit()
         && !qEnvironmentVariableIsSet(kReadinessFdEnv)) {
@@ -432,6 +444,10 @@ int main(int argc, char *argv[])
                 if (message) {
                     *message = QStringLiteral("Settings opened.");
                 }
+                return true;
+            }
+            if (command == QStringLiteral("close-settings")) {
+                settings.close();
                 return true;
             }
             if (command == QStringLiteral("check-now")) {

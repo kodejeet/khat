@@ -3,7 +3,7 @@
 khat \- ख़त (letter) \- native Gmail notifications for GNOME
 .SH SYNOPSIS
 .B khat
-[\fB\-s\fP | \fB\-\-settings\fP]
+[\fB\-s\fP | \fB\-\-settings\fP | \fB\-\-close\-settings\fP]
 .br
 .B khat
 [\fB\-b\fP | \fB\-\-background\fP] [\fB\-\-foreground\fP]
@@ -36,6 +36,10 @@ the running instance and exits.
 Open the settings window. This is the default when no mode is given. Closing
 the window does not stop background checks; the window can be reopened with a
 later launch or from a notification.
+.TP
+.B \%\-\-close\-settings
+Close the Settings process and leave background checks running.
+If khat is stopped, this command exits without starting it.
 .TP
 .BR \-b ", " \%\-\-background
 Run without a window. When started by hand the process detaches from the

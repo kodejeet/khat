@@ -120,7 +120,8 @@ detail: [docs/google-oauth-setup.md](docs/google-oauth-setup.md).
 ## Usage
 
 ```sh
-khat --settings     # open the settings window (safe to close; polling continues)
+khat --settings       # open or focus the single Settings window
+khat --close-settings # close only the window and keep checking mail
 khat --background   # run as the background notifier (detaches; systemd unit uses --foreground)
 khat --check-now    # tell a running instance to check and notify immediately
 khat --exit         # stop all khat instances of the current user

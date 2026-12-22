@@ -647,6 +647,7 @@ QJsonObject AppController::settingsSnapshot()
     return {{"version", 1}, {"config", appConfigToJson(m_config.config())},
             {"states", states}, {"busy", m_oauthManager && m_oauthManager->isAuthorizing()},
             {"message", m_accountMessage.left(1024)}, {"error", m_accountMessageIsError},
+            {"notificationError", m_notificationError.left(1024)},
             {"online", m_connectivity.isOnline()}, {"connection", m_connectivity.stateText()},
             {"next", m_scheduler.nextCheckEpoch()}, {"success", m_scheduler.lastSuccessEpoch()},
             {"lastError", m_scheduler.lastError().left(500)}, {"running", m_scheduler.isRunning()},
@@ -689,14 +690,22 @@ void AppController::handleSettingsCommand(const QJsonObject &command)
                 || !preferences.contains("include_updates")
                 || !preferences.contains("poll_interval_minutes")
                 || !appConfigFromJson(data, &config, &errors)) {
-                showAccountMessage(QStringLiteral("Invalid notification settings."), true);
+                m_notificationError = QStringLiteral("Invalid notification settings.");
+                emit settingsChanged();
                 return;
             }
         }
         if (!m_config.save(config, &error)) {
-            showAccountMessage(error, true);
+            if (action == "notifications") {
+                m_notificationError = error;
+                emit settingsChanged();
+            } else {
+                showAccountMessage(error, true);
+            }
             return;
         }
+        if (action == "notifications")
+            m_notificationError.clear();
         applyConfiguration(config);
         if (action == "remove") {
             handleAccountRemoval(id);

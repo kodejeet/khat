@@ -23,10 +23,23 @@ private slots:
         QString error;
         QVERIFY2(controller.initialize(&error), qPrintable(error));
         QVERIFY(!settings.running());
+        settings.close();
+        QVERIFY(!settings.running());
         QVERIFY(settings.open());
+        const auto first = settings.processId();
+        QVERIFY(first > 0);
         QVERIFY(settings.open());
         QTest::qWait(250);
-        QVERIFY(settings.running());
+        QCOMPARE(settings.processId(), first);
+        settings.close();
+        QVERIFY(settings.open());
+        QVERIFY(settings.open());
+        QTRY_VERIFY_WITH_TIMEOUT(settings.processId() > 0 && settings.processId() != first, 5000);
+        settings.close();
+        settings.close();
+        QTRY_VERIFY_WITH_TIMEOUT(!settings.running(), 5000);
+        QVERIFY(controller.isInitialized());
+        QVERIFY(settings.open());
         const auto snapshot = QJsonDocument(controller.settingsSnapshot()).toJson();
         QVERIFY(!snapshot.contains("access_token"));
         QVERIFY(!snapshot.contains("refresh_token"));
@@ -34,16 +47,31 @@ private slots:
         controller.handleSettingsCommand({{"action", "notifications"},
             {"notifications", QJsonObject{{"poll_interval_minutes", -1}}}});
         QCOMPARE(controller.configStore()->config().notifications.pollIntervalMinutes, before);
+        settings.close();
+        QVERIFY(settings.open());
         controller.shutdown();
         QTRY_VERIFY_WITH_TIMEOUT(!settings.running(), 3000);
+        QVERIFY(!settings.open());
+    }
+
+    void helperChecksProtocol_data()
+    {
+        QTest::addColumn<QByteArray>("input");
+        QTest::newRow("unsupported version")
+            << QByteArray("{\"version\":42,\"activate\":true,\"config\":{}}\n");
+        QTest::newRow("missing first open")
+            << QByteArray("{\"version\":1,\"config\":{}}\n");
+        QTest::newRow("bad config")
+            << QByteArray("{\"version\":1,\"activate\":true,\"config\":false}\n");
     }
 
     void helperChecksProtocol()
     {
+        QFETCH(QByteArray, input);
         QProcess child;
         child.start(QCoreApplication::applicationDirPath() + "/khat-settings", {"--pipe"});
         QVERIFY(child.waitForStarted());
-        child.write("{\"version\":42}\n");
+        child.write(input);
         QVERIFY(child.waitForFinished(5000));
         QCOMPARE(child.exitStatus(), QProcess::NormalExit);
         QCOMPARE(child.exitCode(), 2);

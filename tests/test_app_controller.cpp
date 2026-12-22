@@ -184,7 +184,7 @@ public:
 
     bool open()
     {
-        window = std::make_unique<SettingsWindow>(nullptr, nullptr);
+        window = std::make_unique<SettingsWindow>();
         QObject::connect(window.get(), &SettingsWindow::commandRequested,
                          &m_controller, &AppController::handleSettingsCommand);
         QObject::connect(&m_controller, &AppController::settingsChanged,

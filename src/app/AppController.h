@@ -115,6 +115,7 @@ private:
     std::unique_ptr<PowerMonitor> m_powerMonitor;
     QList<SyncAccountRequest> m_accountRequests;
     QString m_accountMessage;
+    QString m_notificationError;
     bool m_accountMessageIsError = false;
     int m_accountsAwaitingAuthorization = 0;
     bool m_initialized = false;

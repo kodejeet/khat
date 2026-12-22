@@ -4,6 +4,7 @@
 #include <QIcon>
 #include <QJsonDocument>
 #include <QSocketNotifier>
+#include <QTimer>
 #include <cerrno>
 #include <cstdio>
 #include <unistd.h>
@@ -35,14 +36,25 @@ int main(int argc, char **argv)
     if (app.arguments().value(1) != "--pipe")
         return 1;
 
-    SettingsWindow window(nullptr, nullptr);
-    QObject::connect(&window, &SettingsWindow::commandRequested, &app,
-                     [&](const QJsonObject &command) {
+    SettingsWindow window;
+    const auto send = [&](const QJsonObject &command) {
         const auto line = QJsonDocument(command).toJson(QJsonDocument::Compact) + '\n';
         if (std::fwrite(line.constData(), 1, line.size(), stdout) != size_t(line.size())
             || std::fflush(stdout) != 0)
-            app.quit();
+            app.exit(1);
+    };
+    QObject::connect(&window, &SettingsWindow::commandRequested, &app, send);
+    qint64 shown = 0;
+    QObject::connect(&app, &QApplication::lastWindowClosed, &app, [&] {
+        send({{"action", "closed"}, {"activation", shown}});
+        app.exit(0);
     });
+
+    // Do not keep a hidden GUI alive if startup stalls before the first open.
+    QTimer startup;
+    startup.setSingleShot(true);
+    QObject::connect(&startup, &QTimer::timeout, &app, [&] { app.exit(2); });
+    startup.start(10000);
     QByteArray buffer;
     QSocketNotifier input(STDIN_FILENO, QSocketNotifier::Read);
     QObject::connect(&input, &QSocketNotifier::activated, &app, [&] {
@@ -59,13 +71,20 @@ int main(int argc, char **argv)
             const auto end = buffer.indexOf('\n');
             if (end < 0)
                 break;
+            if (end > 1024 * 1024) {
+                app.exit(2);
+                return;
+            }
             const auto snapshot = QJsonDocument::fromJson(buffer.first(end)).object();
             buffer.remove(0, end + 1);
-            if (!window.applySnapshot(snapshot)) {
+            if ((startup.isActive() && !snapshot.value("activate").toBool())
+                || !window.applySnapshot(snapshot)) {
                 app.exit(2);
                 return;
             }
             if (snapshot.value("activate").toBool()) {
+                startup.stop();
+                shown = snapshot.value("activation").toInteger();
                 window.showNormal();
                 window.raise();
                 window.activateWindow();

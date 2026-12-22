@@ -26,6 +26,9 @@ export XDG_CACHE_HOME="$profile/cache" XDG_RUNTIME_DIR="$profile/run"
 export QT_QPA_PLATFORM=offscreen DBUS_SYSTEM_BUS_ADDRESS="unix:path=$profile/no-system-bus"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 socket="$XDG_RUNTIME_DIR/khat/instance.sock"
+"$binary" --close-settings
+test ! -S "$socket"
+if ldd "$helper" | grep -E 'libQt6(Network|Sql)|not found'; then exit 1; fi
 "$binary" --background --foreground &
 daemon=$!
 for i in $(seq 1 100); do
@@ -55,6 +58,31 @@ grep -q libQt6Widgets "/proc/$children/maps"
 "$binary" --settings
 sleep 0.2
 test "$(settings_pids)" = "$children"
+
+wait_for_close() {
+    for i in $(seq 1 100); do
+        if [ -z "$(settings_pids)" ] && [ ! -d "/proc/$children" ]; then break; fi
+        sleep 0.05
+    done
+    test ! -d "/proc/$children"
+    test -z "$(settings_pids)"
+    "$binary" --background --foreground | grep -F "PID $daemon"
+}
+
+"$binary" --close-settings
+"$binary" --close-settings
+wait_for_close
+"$binary" --settings
+sleep 0.5
+children=$(settings_pids)
+test "$(echo "$children" | wc -w)" -eq 1
+# Losing only the helper must leave the original daemon responsive and idle.
+kill -KILL "$children"
+wait_for_close
+"$binary" --settings
+sleep 0.5
+children=$(settings_pids)
+test "$(echo "$children" | wc -w)" -eq 1
 if grep -E 'libQt6(Gui|Widgets)' "/proc/$daemon/maps"; then exit 1; fi
 kill -TERM "$daemon"
 wait "$daemon"
