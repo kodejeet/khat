@@ -57,11 +57,7 @@ Ask the already-running instance to check for new mail immediately and exit.
 .TP
 .BR \-e ", " \%\-\-exit
 Stop every khat process of the current user. The running instance is asked to
-quit through the regular shutdown sequence (like
-.B Ctrl+Q
-or
-.BR SIGTERM );
-any process that cannot be reached through the single-instance socket is
+quit through the regular shutdown sequence. Any process that cannot be reached through the single-instance socket is
 terminated. If the instance belongs to the systemd user unit, the unit shows
 as inactive afterwards and can be started again with
 .BR "systemctl \-\-user start khat" .
@@ -73,11 +69,9 @@ Print a usage summary and exit.
 Print the application version and exit.
 .SH KEYBOARD
 .TP
-.B Ctrl+Q
-Quit the application from the settings window, stopping background checks the
-same way a
-.B SIGTERM
-does.
+.B Ctrl+Q, Ctrl+W
+Close Settings. Background mail checks continue. To stop both, use
+.BR "khat \-\-exit" .
 .SH FILES
 .TP
 .I ~/.config/khat/config.json

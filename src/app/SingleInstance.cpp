@@ -11,6 +11,11 @@
 #include <QLockFile>
 #include <QTimer>
 
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+
 #include <memory>
 #include <utility>
 
@@ -44,9 +49,12 @@ SingleInstance::~SingleInstance()
         m_server->close();
         QLocalServer::removeServer(m_socketPath);
     }
+    m_lock.reset();
+    if (m_profileFd >= 0)
+        ::close(m_profileFd);
 }
 
-bool SingleInstance::acquire(QString *error)
+bool SingleInstance::acquire(QString *error, const QString &stateDir)
 {
     if (isPrimary()) {
         return true;
@@ -80,6 +88,8 @@ bool SingleInstance::acquire(QString *error)
 
     m_lock = std::make_unique<QLockFile>(
         m_runtimeDir + QStringLiteral("/instance.lock"));
+    // A daemon can legitimately own this lock for the whole login session.
+    m_lock->setStaleLockTime(0);
     if (!m_lock->tryLock(0)) {
         if (error) {
             *error = m_lock->error() == QLockFile::LockFailedError
@@ -93,8 +103,28 @@ bool SingleInstance::acquire(QString *error)
         return false;
     }
 
-    // Safe now that this process owns the lock: any previous socket belongs to
-    // a process that exited without cleaning up.
+    // Runtime files can disappear, and shell and desktop clients can have
+    // different XDG_RUNTIME_DIR values. Keep an independent kernel lock on
+    // the directory containing the mail state. No polling or stale lock file.
+    if (!stateDir.isEmpty()) {
+        if (QDir().mkpath(stateDir))
+            m_profileFd = ::open(QFile::encodeName(stateDir).constData(),
+                                 O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (m_profileFd < 0 || ::flock(m_profileFd, LOCK_EX | LOCK_NB) != 0) {
+            if (error) {
+                *error = m_profileFd >= 0 && errno == EWOULDBLOCK
+                    ? QStringLiteral("Another khat instance owns this mail profile.")
+                    : QStringLiteral("Cannot lock the khat state directory.");
+            }
+            if (m_profileFd >= 0)
+                ::close(m_profileFd);
+            m_profileFd = -1;
+            m_lock.reset();
+            return false;
+        }
+    }
+
+    // Only the profile owner may replace a stale endpoint.
     QLocalServer::removeServer(m_socketPath);
     m_server = new QLocalServer(this);
     m_server->setSocketOptions(QLocalServer::UserAccessOption);
@@ -105,6 +135,9 @@ bool SingleInstance::acquire(QString *error)
         }
         delete m_server;
         m_server = nullptr;
+        if (m_profileFd >= 0)
+            ::close(m_profileFd);
+        m_profileFd = -1;
         m_lock.reset();
         return false;
     }
@@ -246,7 +279,10 @@ bool SingleInstance::sendCommand(const QString &command, QString *response,
 
     deadline.start(timeoutMs);
     attempt();
-    loop.exec();
+    // A local socket error can be emitted synchronously. Entering exec()
+    // after finish() has already called quit() would park the CLI forever.
+    if (!done)
+        loop.exec();
 
     deadline.stop();
     reconnect.stop();

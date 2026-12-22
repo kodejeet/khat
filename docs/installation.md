@@ -164,7 +164,7 @@ khat --background --foreground
 # Request an immediate check from the running process
 khat --check-now
 
-# Stop every khat process of this user (same shutdown path as Ctrl+Q)
+# Stop the mail checker and Settings for this user
 khat --exit
 
 khat --version

@@ -19,6 +19,7 @@
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -82,9 +83,7 @@ enum class LaunchOutcome
 };
 
 // Launches a fully detached copy of khat and waits for its readiness
-// handshake, so the shell can print a meaningful confirmation. Re-executes
-// /proc/self/exe (instead of continuing in the forked process) so the daemon
-// starts with a clean Qt image.
+// handshake. Re-execute the binary so the daemon starts with a clean Qt image.
 LaunchOutcome launchDetachedBackground(const QString &socketPath, QString *message)
 {
     QLocalSocket probe;
@@ -109,6 +108,8 @@ LaunchOutcome launchDetachedBackground(const QString &socketPath, QString *messa
             *message = QStringLiteral("could not fork: %1")
                            .arg(QString::fromLocal8Bit(std::strerror(errno)));
         }
+        ::close(descriptors[0]);
+        ::close(descriptors[1]);
         return LaunchOutcome::Failed;
     }
     if (middle == 0) {
@@ -126,7 +127,9 @@ LaunchOutcome launchDetachedBackground(const QString &socketPath, QString *messa
                 }
             }
             if (descriptors[1] != 3) {
-                ::dup2(descriptors[1], 3);
+                if (::dup2(descriptors[1], 3) < 0)
+                    _exit(126);
+                ::close(descriptors[1]);
             }
             ::setenv(kReadinessFdEnv, "3", 1);
             // Execute the resolved binary (not /proc/self/exe: the kernel
@@ -147,11 +150,24 @@ LaunchOutcome launchDetachedBackground(const QString &socketPath, QString *messa
     }
 
     int status = 0;
-    ::waitpid(middle, &status, 0);
+    while (::waitpid(middle, &status, 0) < 0 && errno == EINTR) {}
     ::close(descriptors[1]);
     char payload[32] = {};
-    const ssize_t received = ::read(descriptors[0], payload, sizeof(payload) - 1);
+    // Never leave a launcher waiting indefinitely on a failed daemon startup.
+    pollfd ready{descriptors[0], POLLIN, 0};
+    const QDeadlineTimer deadline(10000);
+    int result;
+    do {
+        result = ::poll(&ready, 1, static_cast<int>(deadline.remainingTime()));
+    } while (result < 0 && errno == EINTR && !deadline.hasExpired());
+    const ssize_t received = result > 0
+        ? ::read(descriptors[0], payload, sizeof(payload) - 1) : -1;
     ::close(descriptors[0]);
+    if (result == 0) {
+        if (message)
+            *message = QStringLiteral("Timed out waiting for khat to start.");
+        return LaunchOutcome::Failed;
+    }
 
     if (received >= 2 && payload[0] == 'K') {
         payload[received] = '\0';
@@ -301,8 +317,7 @@ int main(int argc, char *argv[])
         QStringLiteral("Ask a running instance to check for mail immediately."));
     QCommandLineOption exitOption(
         {QStringLiteral("e"), QStringLiteral("exit")},
-        QStringLiteral("Stop all running khat instances (same sequence as Ctrl+Q; "
-                       "stray processes are terminated as a fallback)."));
+        QStringLiteral("Stop the mail checker and close Settings."));
     QCommandLineOption foregroundOption(
         {QStringLiteral("f"), QStringLiteral("foreground")},
         QStringLiteral("With --background: do not detach (this is how the systemd "
@@ -346,69 +361,40 @@ int main(int argc, char *argv[])
             ? 0 : fail(error);
     }
 
-    // A manual --background launch detaches so the terminal prompt returns.
-    // A systemd unit runs khat as its own main process (no detach), and the
-    // detached child itself must not re-exec a third time.
-    if (mode == RunMode::Background && !parser.isSet(foregroundOption)
-        && !runningUnderSystemdUnit()
-        && !qEnvironmentVariableIsSet(kReadinessFdEnv)) {
-        QString detachMessage;
-        const LaunchOutcome outcome =
-            launchDetachedBackground(instance.socketPath(), &detachMessage);
-        switch (outcome) {
-        case LaunchOutcome::Started:
-            QTextStream(stdout) << detachMessage << '\n';
-            return 0;
-        case LaunchOutcome::AlreadyRunning: {
-            // Someone already serves the socket; let it introduce itself.
-            QString response;
-            QString sendError;
-            if (instance.sendCommand(QStringLiteral("ping"), &response, &sendError)
-                && !response.isEmpty()) {
-                QTextStream(stdout) << response << '\n';
-            } else {
-                QTextStream(stdout) << "khat is already running. Stop it with: "
-                                       "khat --exit"
-                                    << '\n';
-            }
+    // Only a background invocation may become the resident mail checker.
+    // A desktop launch always forwards its request and exits, even at cold start.
+    const bool client = mode == RunMode::Settings || mode == RunMode::CheckNow;
+    const bool detach = !parser.isSet(foregroundOption) && !runningUnderSystemdUnit()
+        && !qEnvironmentVariableIsSet(kReadinessFdEnv);
+    if (client || detach) {
+        QString launchMessage;
+        const auto outcome = launchDetachedBackground(instance.socketPath(), &launchMessage);
+        if (outcome == LaunchOutcome::Failed && !QFileInfo::exists(instance.socketPath()))
+            return fail(launchMessage);
+        if (!client && outcome == LaunchOutcome::Started) {
+            QTextStream(stdout) << launchMessage << '\n';
             return 0;
         }
-        case LaunchOutcome::Failed:
-            return fail(detachMessage);
-        }
+        QString command = QStringLiteral("ping");
+        if (mode == RunMode::Settings)
+            command = QStringLiteral("show-settings");
+        else if (mode == RunMode::CheckNow)
+            command = QStringLiteral("check-now");
+        QString response, error;
+        if (!instance.sendCommand(command, &response, &error))
+            return fail(error);
+        if (!response.isEmpty())
+            QTextStream(stdout) << response << '\n';
+        return 0;
     }
 
     QString instanceError;
-    if (!instance.acquire(&instanceError)) {
-        QString command;
-        switch (mode) {
-        case RunMode::Settings:
-            command = QStringLiteral("show-settings");
-            break;
-        case RunMode::CheckNow:
-            command = QStringLiteral("check-now");
-            break;
-        case RunMode::Background:
-            // A second background launch is a no-op if the primary is healthy.
-            command = QStringLiteral("ping");
-            break;
-        case RunMode::Exit:
-            break; // handled above
-        }
-
-        QString response;
-        QString sendError;
-        if (!instance.sendCommand(command, &response, &sendError)) {
-            if (!instanceError.isEmpty()
-                && instanceError != QStringLiteral("Another khat instance is already "
-                                                   "running.")) {
-                return fail(instanceError + QStringLiteral(" ") + sendError);
-            }
-            return fail(sendError);
-        }
-        if (!response.isEmpty()) {
-            QTextStream(stdout) << response << '\n';
-        }
+    if (!instance.acquire(&instanceError, QFileInfo(paths.stateFile).absolutePath())) {
+        // Simultaneous starts have one winner. The others report its PID.
+        QString response, error;
+        if (!instance.sendCommand(QStringLiteral("ping"), &response, &error))
+            return fail(instanceError + QStringLiteral(" ") + error);
+        QTextStream(stdout) << response << '\n';
         return 0;
     }
 
@@ -485,20 +471,6 @@ int main(int argc, char *argv[])
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &controller,
                      &AppController::shutdown);
     confirmDetachedLaunch(app.applicationPid());
-
-    if (mode == RunMode::Settings) {
-        if (!settings.open()) {
-            return fail(QStringLiteral("The settings window could not be opened."));
-        }
-    } else if (mode == RunMode::CheckNow) {
-        QString message;
-        if (!controller.checkNow(&message)) {
-            return fail(message);
-        }
-        if (!message.isEmpty()) {
-            QTextStream(stdout) << message << '\n';
-        }
-    }
 
     return app.exec();
 }

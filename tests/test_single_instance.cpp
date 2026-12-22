@@ -18,6 +18,8 @@ private slots:
     void retriesWhilePrimaryStarts();
     void rejectsSecondOwnerAndReleasesOnDestruction();
     void reportsUnavailableCommandHandler();
+    void oneOwnerAcrossRuntimeDirectories();
+    void invalidSocketNameReturns();
 };
 
 void TestSingleInstance::forwardsCommandsAndSecuresRuntimeDirectory()
@@ -156,6 +158,34 @@ void TestSingleInstance::reportsUnavailableCommandHandler()
     QString response;
     QVERIFY(!requester.sendCommand(QStringLiteral("ping"), &response, &error));
     QVERIFY(error.contains(QStringLiteral("still starting")));
+}
+
+void TestSingleInstance::oneOwnerAcrossRuntimeDirectories()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto profile = dir.filePath("data");
+    QString error;
+    SingleInstance other(dir.filePath("other-run"));
+    {
+        SingleInstance primary(dir.filePath("run"));
+        QVERIFY2(primary.acquire(&error, profile), qPrintable(error));
+        QVERIFY(!other.acquire(&error, profile));
+        QVERIFY(error.contains("profile"));
+        QVERIFY(!other.isPrimary());
+        QVERIFY(!QFileInfo::exists(other.socketPath()));
+        QVERIFY(QFileInfo::exists(primary.socketPath()));
+    }
+    QVERIFY2(other.acquire(&error, profile), qPrintable(error));
+}
+
+void TestSingleInstance::invalidSocketNameReturns()
+{
+    // A name beyond the Unix socket limit can fail before the event loop starts.
+    SingleInstance client(QStringLiteral("/tmp/") + QString(300, QLatin1Char('x')));
+    QString error;
+    QVERIFY(!client.sendCommand("ping", nullptr, &error, 150));
+    QVERIFY(!error.isEmpty());
 }
 
 QTEST_GUILESS_MAIN(TestSingleInstance)

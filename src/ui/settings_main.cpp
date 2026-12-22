@@ -30,7 +30,9 @@ QIcon applicationIcon()
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("khat"));
+    app.setApplicationName(QStringLiteral("khat-settings"));
+    app.setApplicationDisplayName(QStringLiteral("khat-settings"));
+    // Keep the desktop entry so GNOME associates the window with its launcher.
     app.setDesktopFileName(QStringLiteral("khat"));
     app.setWindowIcon(applicationIcon());
     if (app.arguments().value(1) != "--pipe")
@@ -45,7 +47,7 @@ int main(int argc, char **argv)
     };
     QObject::connect(&window, &SettingsWindow::commandRequested, &app, send);
     qint64 shown = 0;
-    QObject::connect(&app, &QApplication::lastWindowClosed, &app, [&] {
+    QObject::connect(&window, &SettingsWindow::closed, &app, [&] {
         send({{"action", "closed"}, {"activation", shown}});
         app.exit(0);
     });
@@ -63,7 +65,7 @@ int main(int argc, char **argv)
         if (n < 0 && errno == EINTR)
             return;
         if (n <= 0) {
-            app.quit();
+            app.exit(0);
             return;
         }
         buffer.append(bytes, n);

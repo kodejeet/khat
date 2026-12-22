@@ -34,13 +34,15 @@ helper on demand and sends account status and preferences through a
 private pipe. The helper returns actions on a second pipe. The daemon
 validates them against the current configuration. OAuth tokens and
 message contents stay out of this protocol. Closing the window ends
-the helper. Ctrl+Q shuts down both processes.
+the helper. Ctrl+Q and Ctrl+W do the same. Use `khat --exit` to stop the daemon.
 
 - **Single instance** (`src/app/SingleInstance.{h,cpp}`): the first process
   creates `$XDG_RUNTIME_DIR/khat` (owner-only) and starts a private
   `QLocalServer` at `instance.sock`. Later launches forward `--settings` /
   `--check-now` to the running process over that socket and exit
-  immediately.
+  immediately. The daemon also holds a nonblocking lock on the state
+  directory so different runtime directories cannot create two mail checkers
+  for the same profile.
 - **Unix signals** (`src/app/UnixSignalHandler.{h,cpp}`): SIGTERM/SIGINT/SIGHUP
   are converted into a normal Qt quit so state is flushed by the regular
   shutdown path.
@@ -67,13 +69,15 @@ the helper. Ctrl+Q shuts down both processes.
 
 `main()` parses `--settings` / `--background` / `--check-now`, then:
 
-1. `AppController` resolves paths (`~/.config/khat`, `~/.local/share/khat`,
+1. The launcher requests a background daemon if needed, sends the command,
+   then exits. Only a background invocation can own the session.
+2. `AppController` resolves paths (`~/.config/khat`, `~/.local/share/khat`,
    `$XDG_RUNTIME_DIR/khat`) and opens the SQLite state database.
-2. OAuth loads saved tokens from Secret Service. A check requested during
+3. OAuth loads saved tokens from Secret Service. A check requested during
    loading runs with the first check for authorized accounts.
-3. The single-instance socket forwards commands to the daemon. The daemon
+4. The single-instance socket forwards commands to the daemon. The daemon
    reports readiness after initialization and command handler registration.
-4. `--settings` opens or focuses the helper. `--background` needs no display.
+5. `--settings` opens or focuses the helper. `--background` needs no display.
 
 ## Configuration files
 

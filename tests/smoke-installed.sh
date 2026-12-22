@@ -14,7 +14,7 @@ unset DISPLAY WAYLAND_DISPLAY
 profile=$(mktemp -d)
 daemon=
 cleanup() {
-    if [ -n "$daemon" ]; then
+    if [ -n "$daemon" ] && [ "/proc/$daemon/exe" -ef "$binary" ]; then
         kill -TERM "$daemon" 2>/dev/null || true
         wait "$daemon" || true
     fi
@@ -44,10 +44,35 @@ settings_pids() {
     done
 }
 
+# Count both executables across the profile's test installation. A stuck
+# desktop launcher is a sibling of the service and won't appear in children.
+check_processes() {
+    check_mail=
+    check_ui=
+    for proc in /proc/[0-9]*; do
+        if [ "$proc/exe" -ef "$binary" ]; then
+            test "$(cat "$proc/comm")" = khat
+            tr '\000' '\n' < "$proc/cmdline" | grep -Fxq -- --background
+            check_mail="$check_mail $proc"
+        elif [ "$proc/exe" -ef "$helper" ]; then
+            test "$(cat "$proc/comm")" = khat-settings
+            check_ui="$check_ui $proc"
+        fi
+    done
+    test "$check_mail" = " /proc/$daemon"
+    if [ -n "$1" ]; then
+        test "$check_ui" = " /proc/$1"
+    else
+        test -z "$check_ui"
+    fi
+    echo "Mail checker $check_mail  Settings $check_ui"
+}
+
 # Wait until the command handler responds. Never call --exit here since it
 # can also stop unrelated khat processes owned by the same user.
 "$binary" --background --foreground | grep -F "PID $daemon"
 test -z "$(settings_pids)"
+check_processes ""
 if grep -E 'libQt6(Gui|Widgets)' "/proc/$daemon/maps"; then exit 1; fi
 grep -E '^(Rss|Pss|Private_Clean|Private_Dirty):' "/proc/$daemon/smaps_rollup"
 "$binary" --settings
@@ -58,6 +83,7 @@ grep -q libQt6Widgets "/proc/$children/maps"
 "$binary" --settings
 sleep 0.2
 test "$(settings_pids)" = "$children"
+check_processes "$children"
 
 wait_for_close() {
     for i in $(seq 1 100); do
@@ -66,6 +92,7 @@ wait_for_close() {
     done
     test ! -d "/proc/$children"
     test -z "$(settings_pids)"
+    check_processes ""
     "$binary" --background --foreground | grep -F "PID $daemon"
 }
 
@@ -89,3 +116,25 @@ wait "$daemon"
 daemon=
 test ! -e "$socket"
 test ! -d "/proc/$children"
+
+# Starting from the desktop with no service must also return immediately.
+# The new owner is a detached --background process, never a --settings client.
+timeout 8s "$binary" --settings
+daemon=$(head -n 1 "$XDG_RUNTIME_DIR/khat/instance.lock")
+test "$daemon" -gt 1
+test "/proc/$daemon/exe" -ef "$binary"
+sleep 0.5
+children=$(settings_pids)
+test "$(echo "$children" | wc -w)" -eq 1
+check_processes "$children"
+timeout 5s "$binary"
+test "$(settings_pids)" = "$children"
+"$binary" --close-settings
+wait_for_close
+kill -TERM "$daemon"
+for i in $(seq 1 100); do
+    if [ ! -S "$socket" ]; then break; fi
+    sleep 0.05
+done
+test ! -S "$socket"
+daemon=

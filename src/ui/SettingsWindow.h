@@ -30,8 +30,10 @@ signals:
     void addAccountRequested();
     void reauthorizeAccountRequested(const QString &accountId);
 
-    // Emitted for the standard application quit shortcut (Ctrl+Q).
-    void quitRequested();
+    void closed();
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private slots:
     void saveNotificationSettings();
@@ -45,7 +47,7 @@ private:
     void setAuthorizationBusy(bool busy);
     void setAccountMessage(const QString &message, bool error);
     void buildUi();
-    void installQuitShortcut();
+    void installCloseShortcut();
     void populateNotifications();
     void populateAccounts();
     QString selectedAccountId() const;

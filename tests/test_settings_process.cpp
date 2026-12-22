@@ -31,6 +31,9 @@ private slots:
         QVERIFY(settings.open());
         QTest::qWait(250);
         QCOMPARE(settings.processId(), first);
+        QFile name(QStringLiteral("/proc/%1/comm").arg(first));
+        QVERIFY(name.open(QIODevice::ReadOnly));
+        QCOMPARE(name.readAll().trimmed(), QByteArray("khat-settings"));
         settings.close();
         QVERIFY(settings.open());
         QVERIFY(settings.open());

@@ -127,7 +127,9 @@ khat --check-now    # tell a running instance to check and notify immediately
 khat --exit         # stop all khat instances of the current user
 ```
 
-One daemon handles all accounts. Further launches forward commands to it.
+One `khat` process checks mail for all accounts. Opening Settings starts one
+`khat-settings` process. Reopening focuses it. Closing the window, Ctrl+Q
+and Ctrl+W leave the mail checker running. Use `khat --exit` to stop both.
 
 ## Documentation
 

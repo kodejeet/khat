@@ -11,7 +11,6 @@
 
 #include <QDateTime>
 #include <QDebug>
-#include <QCoreApplication>
 #include <QJsonArray>
 
 #include <algorithm>
@@ -668,10 +667,6 @@ void AppController::handleSettingsCommand(const QJsonObject &command)
     } else if (action == "check") {
         if (!checkNow(&error))
             showAccountMessage(error, true);
-    } else if (action == "quit") {
-        shutdown();
-        QCoreApplication::quit();
-        return;
     } else if (action == "notifications" || action == "remove") {
         // Merge with the latest state so a delayed UI action cannot erase an
         // account added while the user was editing preferences.

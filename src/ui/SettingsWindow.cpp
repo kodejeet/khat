@@ -5,6 +5,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QDateTime>
 #include <QFont>
 #include <QFormLayout>
@@ -58,7 +59,7 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     setMinimumSize(620, 440);
     resize(700, 500);
     buildUi();
-    installQuitShortcut();
+    installCloseShortcut();
     m_accountMessage->setTextFormat(Qt::PlainText);
     m_lastError->setTextFormat(Qt::PlainText);
     connect(this, &SettingsWindow::addAccountRequested, this, [this] {
@@ -68,23 +69,24 @@ SettingsWindow::SettingsWindow(QWidget *parent)
             [this](const QString &id) {
         emit commandRequested({{"action", "reauthorize"}, {"id", id}});
     });
-    connect(this, &SettingsWindow::quitRequested, this, [this] {
-        emit commandRequested({{"action", "quit"}});
-    });
     refreshStatus();
 }
 
-// The standard application quit shortcut (Ctrl+Q on Linux) is registered as a
-// window-level action so it is active whenever the settings window has focus.
-// The placeholder name makes the action findable in tests.
-void SettingsWindow::installQuitShortcut()
+void SettingsWindow::installCloseShortcut()
 {
-    auto *quitAction = new QAction(this);
-    quitAction->setObjectName(QStringLiteral("quitAction"));
-    quitAction->setShortcut(QKeySequence(QKeySequence::Quit));
-    quitAction->setToolTip(QStringLiteral("Quit khat (stops background checks)"));
-    connect(quitAction, &QAction::triggered, this, &SettingsWindow::quitRequested);
-    addAction(quitAction);
+    auto *action = new QAction(this);
+    action->setObjectName(QStringLiteral("closeSettingsAction"));
+    action->setShortcuts({QKeySequence(QKeySequence::Quit), QKeySequence(QKeySequence::Close)});
+    action->setToolTip(QStringLiteral("Close Settings and keep checking mail"));
+    connect(action, &QAction::triggered, this, &QWidget::close);
+    addAction(action);
+}
+
+void SettingsWindow::closeEvent(QCloseEvent *event)
+{
+    QWidget::closeEvent(event);
+    if (event->isAccepted())
+        emit closed();
 }
 
 void SettingsWindow::buildUi()

@@ -23,7 +23,7 @@ private slots:
     void accountSignalsAndRemoval();
     void authorizationBusyAndMessages();
     void statusReflectsSchedulerAndConnectivity();
-    void quitShortcutRequestsQuit();
+    void closeKeepsMailCheckerRunning();
 };
 
 static AppControllerOptions options(const QTemporaryDir &dir)
@@ -310,21 +310,33 @@ void TestSettingsWindow::statusReflectsSchedulerAndConnectivity()
     QVERIFY(!checkNow->isEnabled());
 }
 
-void TestSettingsWindow::quitShortcutRequestsQuit()
+void TestSettingsWindow::closeKeepsMailCheckerRunning()
 {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    AppController controller(options(dir), std::make_shared<EmptyAccessTokenProvider>());
+    QString error;
+    QVERIFY2(controller.initialize(&error), qPrintable(error));
     SettingsWindow window;
+    bindWindow(window, controller);
+    auto *action = window.findChild<QAction *>(QStringLiteral("closeSettingsAction"));
+    QVERIFY(action);
+    QVERIFY(action->shortcuts().contains(QKeySequence(QKeySequence::Quit)));
+    QVERIFY(action->shortcuts().contains(QKeySequence(QKeySequence::Close)));
 
-    auto *quitAction = window.findChild<QAction *>(QStringLiteral("quitAction"));
-    QVERIFY2(quitAction, "settings window is missing the quit action");
-
-    // The shortcut must be the platform's standard application-quit
-    // sequence, which is Ctrl+Q on Linux.
-    QCOMPARE(quitAction->shortcut(), QKeySequence(QKeySequence::Quit));
-
-    QSignalSpy spy(&window, &SettingsWindow::commandRequested);
-    quitAction->trigger();
-    QCOMPARE(spy.count(), 1);
-    QCOMPARE(spy.first().first().toJsonObject().value("action").toString(), QStringLiteral("quit"));
+    QSignalSpy commands(&window, &SettingsWindow::commandRequested);
+    QSignalSpy closes(&window, &SettingsWindow::closed);
+    window.show();
+    QVERIFY(window.close());
+    QCOMPARE(closes.count(), 1);
+    window.show();
+    action->trigger();
+    QCOMPARE(closes.count(), 2);
+    QVERIFY(!window.isVisible());
+    QCOMPARE(commands.count(), 0);
+    // Even an old helper cannot shut down the notifier via the settings pipe.
+    controller.handleSettingsCommand({{"action", "quit"}});
+    QVERIFY(controller.isInitialized());
 }
 
 QTEST_MAIN(TestSettingsWindow)
