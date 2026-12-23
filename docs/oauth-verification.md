@@ -96,8 +96,10 @@ links to the same privacy policy as an in-product notice.
 
 Google requires a link to a demonstration video that shows the end-to-end app
 flow, the complete OAuth consent screen in English with the exact requested
-scopes, and the app functionality that uses those scopes. Prepare the file
-without exposing real personal email addresses, message contents, or tokens.
+scopes, and the app functionality that uses those scopes. Use a clean demo
+Google account (different from the account currently connected to the local
+khat profile) and prepare the file without exposing real personal email
+addresses, message contents, or tokens.
 
 Suggested recording sequence:
 
