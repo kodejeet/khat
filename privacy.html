@@ -34,7 +34,7 @@
 
   <main id="main" class="wrap prose">
     <h1>Privacy Policy</h1>
-    <p class="meta">Effective and last updated: December 23, 2026</p>
+    <p class="meta">Effective and last updated: December 24, 2026</p>
 
     <p>khat is an open-source desktop notifier for Gmail on Linux GNOME. It is designed local-first: khat has no developer-operated backend, collects no analytics or telemetry, and communicates with Google APIs only to show notifications for the Gmail accounts you explicitly connect.</p>
 
@@ -45,7 +45,7 @@
       <li><strong>Message metadata:</strong> message ID, thread ID, sender, subject, a short snippet, received timestamp, and label IDs for inbox messages. Message bodies and attachments are not downloaded or stored.</li>
       <li><strong>Mailbox history information:</strong> Gmail history IDs and message IDs needed to find messages that arrived since the previous check and avoid duplicate notifications.</li>
       <li><strong>OAuth credentials:</strong> access and refresh tokens issued by Google.</li>
-      <li><strong>Optional inbox events:</strong> if you explicitly configure a private Google Cloud Pub/Sub topic and reauthorize, khat requests the Pub/Sub scope, calls Gmail's <code>users.watch</code> method, and pulls notifications from that topic to wake the mail checker.</li>
+      <li><strong>Optional inbox events:</strong> if you explicitly configure a private Google Cloud Pub/Sub topic and dedicated subscription and reauthorize, khat requests the Pub/Sub scope, calls Gmail's <code>users.watch</code> method, and pulls notifications from that subscription to wake the mail checker. Foreign or malformed events are never acknowledged and fall back to polling.</li>
     </ul>
     <p>khat does not request permission to send, delete, modify, or change Gmail settings, and does not use IMAP, SMTP, or POP.</p>
 
@@ -65,7 +65,7 @@
     <h2>Local storage, security, and retention</h2>
     <ul>
       <li><strong>OAuth tokens</strong> are stored in the GNOME Keyring via Secret Service, not in plain files, and are never written to application logs.</li>
-      <li><strong>Configuration</strong> (<code>~/.config/khat/config.json</code>) stores connected account identifiers, email addresses, notification preferences, and optional Pub/Sub topic names. The optional custom OAuth client file (<code>~/.config/khat/oauth-client.json</code>) is mode <code>0600</code>.</li>
+      <li><strong>Configuration</strong> (<code>~/.config/khat/config.json</code>) stores connected account identifiers, email addresses, notification preferences, and optional Pub/Sub topic and subscription names. The optional custom OAuth client file (<code>~/.config/khat/oauth-client.json</code>) is mode <code>0600</code>.</li>
       <li><strong>Sync state</strong> (<code>~/.local/share/khat/state.db</code>) stores message IDs, history cursors, timestamps, and short error messages for deduplication and status. Message bodies, attachments, and full message content are not stored.</li>
       <li>Data in transit is protected with HTTPS/TLS. OAuth uses the authorization-code flow with PKCE and a random loopback callback on <code>127.0.0.1</code>.</li>
     </ul>
