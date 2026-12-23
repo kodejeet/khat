@@ -10,6 +10,7 @@
 #include <QList>
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QSet>
 #include <QUrl>
 
 #include <memory>
@@ -101,6 +102,7 @@ private:
     void handleAuthorizationFailed(const QString &error);
     void handleAuthorizationRequired(const QString &accountId, const QString &error);
     void handleSyncFinished(const SyncResult &result);
+    void requestAccountCheck(const QString &accountId);
     void showAccountMessage(const QString &message, bool error = false);
     QString emailForAccount(const QString &accountId) const;
 
@@ -128,6 +130,7 @@ private:
     bool m_checkAfterCurrent = false;
     QSet<QString> m_refreshPending;
     QSet<QString> m_retriedUnauthorized;
+    QSet<QString> m_queuedAccountChecks;
     bool m_oauthConnected = false;
     bool m_oauthInitialLoadPending = false;
 };

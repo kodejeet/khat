@@ -10,8 +10,10 @@ struct AccountConfig
     QString email;
     QString displayName;
     bool enabled = true;
-    // Optional private topic. Its dedicated pull subscription is <topic>-sub.
+    // Optional private topic. Each account needs its own topic and pull
+    // subscription; when pubsubSubscription is empty, <topic>-sub is used.
     QString pubsubTopic;
+    QString pubsubSubscription;
 };
 
 struct NotificationConfig
@@ -34,6 +36,11 @@ constexpr int kMinPollIntervalMinutes = 5;
 constexpr int kMaxPollIntervalMinutes = 24 * 60;
 
 AppConfig defaultAppConfig();
+
+bool isValidPubSubTopic(const QString &topic);
+bool isValidPubSubSubscription(const QString &subscription);
+QString defaultPubSubSubscription(const QString &topic);
+QString resolvedPubSubSubscription(const AccountConfig &account);
 
 // Returns an empty list when the configuration is valid.
 QStringList validateAppConfig(const AppConfig &config);

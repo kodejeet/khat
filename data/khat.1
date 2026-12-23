@@ -25,10 +25,15 @@ history feed, so a manual or scheduled check surfaces fresh mail immediately
 without waiting for search-index updates. Only message metadata (sender,
 subject, short preview) is downloaded; bodies and attachments are never
 fetched. OAuth tokens are kept in the GNOME Keyring. Gmail access is read-only.
-An optional pubsub_topic account setting enables inbox events after
-reauthorization with the additional Google Cloud Pub/Sub scope. The background
-process pulls and acknowledges events from a private subscription.
-Scheduled checks cover missed events.
+Optional \fBpubsub_topic\fP and \fBpubsub_subscription\fP account settings
+enable inbox events after reauthorization with the additional Google Cloud
+Pub/Sub scope. Each account needs its own topic and dedicated pull subscription
+in the same project; if the subscription is omitted, \fB<topic-name>-sub\fP is
+used. While a listener is healthy, normal interval polling pauses and the
+background process renews the Gmail watch daily and runs a daily safety check.
+Foreign or malformed events are never acknowledged and return the account to
+normal polling. Listener failures, loss of the Pub/Sub grant, offline state,
+and suspend also resume normal polling.
 .PP
 Exactly one instance runs at a time. A later launch forwards the request to
 the running instance and exits.

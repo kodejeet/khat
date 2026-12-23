@@ -10,8 +10,10 @@ billing, or notification behavior.
 
 ## Check lifecycle
 
-Each account is synchronized independently, but one scheduled check fans out to
-all enabled accounts that have an access token.
+Each account is synchronized independently and has its own next-due time. A
+scheduled timer runs the accounts that are due; manual **Check now** selects all
+enabled accounts that have an access token. An account with a healthy Pub/Sub
+listener uses the fallback-only mode described below.
 
 1. **Startup check.** The scheduler performs an immediate check when it starts.
    If an account has never completed a successful synchronization, the first
@@ -34,10 +36,11 @@ all enabled accounts that have an access token.
 5. **Notification.** A new matching message produces one notification. A
    message ID is unique per account, so repeated checks and restarts do not
    notify twice.
-6. **Next check.** A successful check schedules the next one after the
-   configured interval (5–1440 minutes, default 180). Any failed account makes
-   the whole check unsuccessful for scheduling purposes, so the next attempt
-   uses bounded exponential backoff. A later success resets the backoff.
+6. **Next check.** A successful check schedules that account after the
+   configured interval (5–1440 minutes, default 180) or, while its Pub/Sub
+   listener is healthy, after the 24-hour safety interval. A failed account
+   uses bounded exponential backoff while successful accounts keep their normal
+   cadence; a later success resets the backoff.
 
 The query is:
 
@@ -79,7 +82,9 @@ A 180-minute interval gives approximately eight scheduled checks per account
 per day, excluding the startup check, manual checks, reconnects, and retries.
 Counting one startup check, an account with a valid cursor uses roughly nine
 history requests per day when no new mail arrives; listing-based checks (the
-baseline, or after a cursor aged out) cost the same per check:
+baseline, or after a cursor aged out) cost the same per check. These estimates
+assume polling; an account with a healthy Pub/Sub listener normally uses only
+one safety history check per day plus event-driven checks:
 
 | Scenario per day | Requests | Quota units |
 | --- | ---: | ---: |
@@ -106,6 +111,29 @@ authorized, expect roughly one refresh per account per access-token lifetime
 (often about an hour) while the app is running, plus retries after failures. The
 automated tests use fake OAuth endpoints and do not make these requests.
 
+### Optional inbox events and fallback-only polling
+
+When notifications are enabled, a Pub/Sub grant exists, and an account's
+listener is healthy (**Listening**), khat pauses that account's normal interval
+polling. It still renews the Gmail watch daily and performs a daily safety sync.
+The listener keeps one Pub/Sub pull request open at a time (Google may hold an
+idle long-poll for up to about 90 seconds). Accepted batches are acknowledged;
+only verified own-mailbox events trigger an account-scoped Gmail check and only
+a successful sync advances the history cursor.
+
+Listener request failures and isolation errors return the account to ordinary
+interval polling and trigger an immediate fallback check; loss of the Pub/Sub
+grant also restores ordinary interval polling. Offline state and suspend pause
+the listener and checks, then start an immediate check on reconnection or
+resume. When a listener becomes healthy again, the account returns to
+fallback-only mode. Other accounts are scheduled independently, so a failure
+for one mailbox does not pause another mailbox's polling.
+
+Each subscribed account requires its own topic and dedicated subscription. The
+listener rejects a batch without acknowledging it if any entry is malformed or
+names a different mailbox, and marks the account unhealthy. Foreign events are
+therefore neither acknowledged nor used as notification hints.
+
 ### Backoff and offline behavior
 
 - Network errors, HTTP 429, rate-limit/quota 403s, and 5xx responses are
@@ -114,8 +142,9 @@ automated tests use fake OAuth endpoints and do not make these requests.
 - A `Retry-After` header can extend a delay, but never beyond the 30-minute cap.
 - Manual checks are refused while a check is already running, preventing
   overlapping jobs.
-- While the system reports offline, scheduled checks are deferred without HTTP
-  requests. Reconnecting starts an immediate check.
+- While the system reports offline, scheduled checks are deferred and push
+  listeners pause without HTTP requests. Reconnecting starts an immediate check
+  and re-registers or resumes each listener.
 - A misleading "online" signal cannot cause unbounded retries: actual request
   failures still drive backoff.
 
@@ -215,8 +244,9 @@ consent; see the OAuth guide.
 The app refuses to start with malformed or invalid `config.json` rather than
 silently overwriting it. Check the reported key, then fix the JSON or move the
 file aside if you intentionally want defaults. Settings are validated for
-interval bounds, account ID/email uniqueness, and the exact scope. Keep a backup
-before editing.
+interval bounds, account ID/email uniqueness, the exact OAuth scope, and valid,
+unique, same-project Pub/Sub topics and subscriptions. Keep a backup before
+editing.
 
 ### `Cannot open state database` or SQLite errors
 
@@ -291,6 +321,17 @@ Cloud console quota usage and Gmail API status. A shorter polling interval
 increases requests; the minimum is 5 minutes, but the default 180 minutes is
 appropriate for a notifier. Do not repeatedly use `--check-now` during an
 outage.
+
+### Pub/Sub shows "Isolation error, polling active"
+
+The listener pulled a batch containing a malformed entry or an event for a
+different mailbox. Khat did not acknowledge that batch and restored normal
+polling for the account. The usual cause is sharing a Pub/Sub subscription or
+topic between accounts, devices, or users, or a subscription/topic in the wrong
+project. Stop the service, verify each subscribed account has its own valid
+`pubsub_topic` and `pubsub_subscription` in the same project, restart, and check
+that a fresh pull reaches **Listening** before returning to fallback-only mode.
+Do not acknowledge or delete messages to work around a shared subscription.
 
 ### Offline behavior
 
@@ -389,12 +430,13 @@ application's runtime files.
   baseline and will not notify about existing messages. Keep the config and
   tokens if you only want a baseline reset.
 - The default grant is `gmail.readonly`. [Optional inbox events](google-oauth-setup.md#optional-inbox-events)
-  also use Cloud Pub/Sub. The polling estimates above exclude watch, pull,
-  acknowledgement and event-triggered sync traffic. The app does not store bodies, does not
-  send telemetry, and has no backend. Google still receives API requests, and
-  GNOME's notification service receives the sender, subject, and optional
-  snippet for display. Disable previews if lock-screen or notification-history
-  exposure is a concern.
+  also use Cloud Pub/Sub and a dedicated user-owned topic and subscription per
+  account. The polling estimates above exclude watch renewal, pull,
+  acknowledgement, safety-sync and event-triggered traffic. The app does not
+  store bodies, does not send telemetry, and has no backend. Google still
+  receives API requests, and GNOME's notification service receives the sender,
+  subject, and optional snippet for display. Disable previews if lock-screen or
+  notification-history exposure is a concern.
 - Remove the Google grant at <https://myaccount.google.com/permissions> when
   retiring the app, then delete local data using the uninstall steps.
 

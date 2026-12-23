@@ -45,8 +45,11 @@ instead of waiting for the search index to catch up.</p>
 - **Low-frequency, but instant on demand** — background checks default to every
   3 hours (configurable 5 min – 24 h), and a manual check is immediate because
   khat reads Gmail's change feed instead of waiting for search indexing
-- **Optional inbox events** — [use a private Pub/Sub subscription](docs/google-oauth-setup.md#optional-inbox-events)
-  to wake the existing mail checker. Scheduled checks still cover missed events.
+- **Optional inbox events** — [use a private Pub/Sub topic and dedicated
+  subscription per account](docs/google-oauth-setup.md#optional-inbox-events)
+  to wake the existing mail checker. While the listener is healthy, normal
+  polling pauses and a daily safety check plus watch renewal continue; failures
+  fall back to normal polling.
 - **Privacy** — Gmail access stays read-only. The GNOME Keyring stores credentials.
 - **Multi-account** — authorize several Gmail accounts, notification shows
   sender, subject, and a short preview; click opens that exact message in Gmail
@@ -167,8 +170,9 @@ and Ctrl+W leave the mail checker running. Use `khat --exit` to stop both.
   metadata and a short snippet only — full bodies and attachments are never
   fetched or stored.
 - **Network access** — Google OAuth and Gmail over HTTPS. Opting in to inbox
-  events adds the Pub/Sub scope and `pubsub.googleapis.com`. The private topic
-  receives the account address and history ID. Khat sends no telemetry.
+  events adds the Pub/Sub scope and `pubsub.googleapis.com`. Each account uses
+  its own private topic and dedicated subscription; foreign or malformed events
+  are never acknowledged and fall back to polling. Khat sends no telemetry.
 - **Secrets in the keyring**: OAuth tokens live in the GNOME Keyring and are
   never written to files or logs; state files have owner-only permissions, and
   removing an account revokes the grant.

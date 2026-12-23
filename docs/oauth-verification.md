@@ -110,8 +110,9 @@ Suggested recording sequence:
 3. Click **Add Account...** and walk through the complete Google sign-in and
    consent flow for Gmail read-only. The default flow requests
    `gmail.readonly`. To demonstrate the optional inbox-events mode (and the
-   declared `pubsub` scope), configure a demo account with a private
-   `pubsub_topic` and use **Reauthorize** so the consent screen shows both
+   declared `pubsub` scope), configure a demo account with its own private
+   `pubsub_topic` and dedicated `pubsub_subscription` (never shared with
+   another mailbox), and use **Reauthorize** so the consent screen shows both
    `gmail.readonly` and `pubsub`. Keep the consent-screen language set to
    **English** and pause so the full consent screen and all requested scopes
    are clearly visible. Grant consent.
@@ -145,8 +146,9 @@ khat's architecture is deliberately local-first:
 - There is no developer-operated backend, cloud database, telemetry, crash
   reporter, or server-side proxy. Requests go directly from the desktop app to
   Google over HTTPS.
-- Optional Pub/Sub uses a private topic owned by the user; khat pulls from it
-  directly and has no developer relay.
+- Optional Pub/Sub uses a private topic and dedicated subscription owned by the
+  user; khat pulls from it directly, acknowledges only verified own-mailbox
+  events, and has no developer relay.
 
 That architecture is a reasonable basis to ask Google whether a server-side
 CASA assessment applies, but it is **not a confirmed exemption**. Google's
@@ -182,12 +184,14 @@ responds during verification and with explicit maintainer approval.
 
 > khat is a local GNOME desktop mail notifier. Pub/Sub is optional and
 > opt-in: the default mode polls Gmail only and does not request this scope.
-> When a user configures their own private Cloud Pub/Sub topic (with no
-> developer backend or shared topic), khat uses this scope only for Pub/Sub
-> pull and acknowledge on the matching user-owned subscription, while Gmail
-> users.watch publishes inbox-change hints to that topic. The hint contains
-> only the account address and history ID; khat then reads Gmail with
-> gmail.readonly. No other Pub/Sub administration or data access is used.
+> When a user configures their own private Cloud Pub/Sub topic and dedicated
+> subscription for an account (with no developer backend and no shared topic
+> or subscription), khat uses this scope only for Pub/Sub pull and acknowledge
+> on that matching user-owned subscription, while Gmail users.watch publishes
+> inbox-change hints to that topic. The hint contains only the account address
+> and history ID; khat rejects and never acknowledges foreign or malformed
+> events, then reads Gmail with gmail.readonly. No other Pub/Sub administration
+> or data access is used.
 > Google publishes no narrower Pub/Sub OAuth scope; pubsub is the minimum
 > available scope for pull and acknowledge. Tokens remain in GNOME Keyring and
 > data stays local.

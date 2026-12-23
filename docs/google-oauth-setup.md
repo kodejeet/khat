@@ -419,22 +419,34 @@ result, or keyring item exists in this repository.
 
 ## Optional inbox events
 
-Use inbox events with a personal Cloud project and a dedicated
-subscription for each mailbox. The signed-in Google account must be able to
-consume messages on its subscription. The default configuration only polls.
+Inbox events are optional; the default configuration only polls. Use inbox
+events with a personal Cloud project and a **dedicated topic and pull
+subscription for each mailbox**. The signed-in Google account must be able to
+pull and acknowledge messages on its subscription. Khat rejects configurations
+where two accounts share a topic or subscription, or where a subscription is in
+a different project from its topic.
 
 1. Enable the Cloud Pub/Sub API in the project that owns the desktop OAuth client.
-2. Create a private topic such as `khat-gmail` with the default pull subscription
-   `khat-gmail-sub`. Give the Gmail service account
+2. For each mailbox, create a private topic and its own pull subscription, for
+   example `khat-gmail-a` with the default subscription `khat-gmail-a-sub`.
+   Give the Gmail service account
    `gmail-api-push@system.gserviceaccount.com` the **Pub/Sub Publisher** role
-   on this topic only. Avoid sharing a subscription between devices or users.
-3. Stop the service with `systemctl --user stop khat`. Add the following field
+   on that topic only. Do not reuse a topic or subscription for another
+   mailbox, device, or user.
+3. Stop the service with `systemctl --user stop khat`. Add the following fields
    inside the existing account object in `~/.config/khat/config.json`, replacing
    the project ID with your own. Leave the OAuth client file unchanged.
 
-   Set `pubsub_topic` to `projects/your-project-id/topics/khat-gmail`.
-   Keep the account's existing fields, including its ID and email address.
+   ```json
+   "pubsub_topic": "projects/your-project-id/topics/khat-gmail-a",
+   "pubsub_subscription": "projects/your-project-id/subscriptions/khat-gmail-a-sub"
+   ```
 
+   `pubsub_subscription` is optional when the subscription is named
+   `<topic-name>-sub` in the same project; khat derives that name from the
+   topic when the field is omitted. Keep the account's existing fields,
+   including its ID and email address. An invalid, shared, or cross-project
+   resource is rejected as a configuration error.
 4. Run `systemctl --user start khat` and open **Settings → Accounts → Reauthorize**.
    Grant both Gmail read-only and `https://www.googleapis.com/auth/pubsub`.
    The Pub/Sub scope permits management actions subject to the user's Cloud
@@ -446,17 +458,32 @@ consume messages on its subscription. The default configuration only polls.
    Google publication to acknowledgement. Actual mail delivery also includes
    Gmail processing, the history fetch and desktop notification delivery.
 
-Gmail publishes an address and history ID. Keep both the topic and subscription
-private. A listener acknowledges the entire batch, including malformed and
-unrelated messages. A valid hint requests an incremental check when the saved
-cursor is behind. Only a successful sync advances that cursor. Khat renews
-the watch daily, pauses on suspend or loss of connectivity and keeps the
-configured polling schedule as a fallback. Delivery times vary.
+Gmail publishes an address and history ID. The listener pulls a bounded batch
+from the account's own subscription and validates every entry before
+acknowledging anything. The whole batch is accepted only when every message is
+well-formed and has this account's case-insensitive `emailAddress` and a
+positive `historyId`. Only accepted batches are acknowledged and may request an
+incremental, account-scoped Gmail check when the saved cursor is behind. A
+foreign, malformed, or over-limit event is never acknowledged or used as a
+hint; the listener reports **Isolation error, polling active**, backs off, and
+the account resumes normal polling. Only a successful sync advances the cursor.
+Delivery times vary.
 
-To go back to polling, remove the field while the service is stopped, restart,
-and reauthorize for Gmail alone. Previously authorized Google access may remain
-until revoked in your Google account. Watch renewals stop. The watch can persist
-until its expiration. Delete unused Cloud resources separately when appropriate.
+When an account has notifications enabled, a Pub/Sub grant, and a healthy
+listener (**Listening**), normal interval polling pauses for that account. Khat
+keeps renewing the Gmail watch daily and runs a daily safety sync instead.
+Listener failures, isolation errors, and loss of the Pub/Sub grant resume the
+configured interval polling and trigger an immediate fallback check for the
+affected account. Offline state and suspend pause the listener and polling;
+reconnection or resume starts an immediate check. When the listener becomes
+healthy again, that account returns to fallback-only polling. Manual **Check
+now** still checks all authorized accounts.
+
+To go back to polling, remove `pubsub_topic` (and `pubsub_subscription` if set)
+while the service is stopped, restart, and reauthorize for Gmail alone.
+Previously authorized Google access may remain until revoked in your Google
+account. Watch renewals stop. The watch can persist until its expiration.
+Delete unused Cloud resources separately when appropriate.
 
 See Google's [Gmail push setup](https://developers.google.com/workspace/gmail/api/guides/push)
 and [Pub/Sub pull API](https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions/pull).

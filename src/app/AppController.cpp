@@ -123,7 +123,13 @@ bool AppController::initialize(QString *error)
 
     m_sync.setApiBaseUrl(m_options.gmailApiBaseUrl);
     m_scheduler.setConnectivityMonitor(&m_connectivity);
-    connect(&m_connectivity, &ConnectivityMonitor::onlineChanged, this, &AppController::setPushOnline);
+    connect(&m_connectivity, &ConnectivityMonitor::onlineChanged, this,
+            [this](bool online) {
+                if (!online) {
+                    m_queuedAccountChecks.clear();
+                }
+                setPushOnline();
+            });
     m_dispatcher->setConfig(m_config.config().notifications);
 
     connect(&m_scheduler, &SyncScheduler::checkFinished, this, [this] {
@@ -133,10 +139,29 @@ bool AppController::initialize(QString *error)
             }
             return;
         }
-        if (m_checkAfterCurrent && !m_accountRequests.isEmpty()
-            && !m_scheduler.isCheckRunning()) {
+        if (!m_connectivity.isOnline()) {
+            m_queuedAccountChecks.clear();
+            return;
+        }
+        if (m_scheduler.isCheckRunning()) {
+            return;
+        }
+        if (m_checkAfterCurrent && !m_accountRequests.isEmpty()) {
             m_checkAfterCurrent = false;
+            m_queuedAccountChecks.clear();
             m_scheduler.checkNow();
+            return;
+        }
+        while (!m_queuedAccountChecks.isEmpty() && !m_accountRequests.isEmpty()
+               && m_scheduler.isRunning() && !m_scheduler.isCheckRunning()) {
+            const QString accountId = *m_queuedAccountChecks.begin();
+            m_queuedAccountChecks.remove(accountId);
+            if (emailForAccount(accountId).isEmpty()) {
+                continue;
+            }
+            if (m_scheduler.checkAccount(accountId)) {
+                break;
+            }
         }
     });
 
@@ -162,9 +187,15 @@ void AppController::shutdown()
     if (!m_initialized) {
         return;
     }
+    const auto pushIds = m_push.keys();
     qDeleteAll(m_push);
     m_push.clear();
     m_scheduler.stop();
+    for (const QString &id : pushIds) {
+        m_scheduler.setAccountPushHealthy(id, false);
+    }
+    m_queuedAccountChecks.clear();
+    m_checkAfterCurrent = false;
     emit stopping();
     m_initialized = false;
 }
@@ -239,7 +270,7 @@ void AppController::setupOAuth()
     connect(manager, &OAuthManager::tokenRefreshed, this, [this](const QString &accountId) {
         if (m_refreshPending.remove(accountId) && !m_suspended && m_scheduler.isRunning()) {
             m_retriedUnauthorized.insert(accountId);
-            checkNow();
+            requestAccountCheck(accountId);
         }
         const QString label = emailForAccount(accountId);
         qInfo().noquote() << "Google authorization refreshed for"
@@ -333,6 +364,7 @@ void AppController::handleAccountRemoval(const QString &accountId)
 {
     m_refreshPending.remove(accountId);
     m_retriedUnauthorized.remove(accountId);
+    m_queuedAccountChecks.remove(accountId);
     m_dispatcher->forgetAccount(accountId);
     m_sync.cancelAccount(accountId);
     if (m_oauthManager) {
@@ -521,6 +553,7 @@ void AppController::applyConfiguration(const AppConfig &config)
         const bool active = std::any_of(requests.cbegin(), requests.cend(),
             [&](const auto &item) { return item.accountId == old.accountId; });
         if (!active) {
+            m_queuedAccountChecks.remove(old.accountId);
             m_dispatcher->forgetAccount(old.accountId);
             m_sync.cancelAccount(old.accountId);
         }
@@ -530,6 +563,7 @@ void AppController::applyConfiguration(const AppConfig &config)
 
     if (requests.isEmpty()) {
         m_checkAfterCurrent = false;
+        m_queuedAccountChecks.clear();
         m_scheduler.stop();
         return;
     }
@@ -559,6 +593,7 @@ void AppController::updatePush()
 {
     const auto &config = m_config.config();
     QSet<QString> keep;
+    QSet<QString> fallbackChecks;
     for (const auto &account : config.accounts) {
         if (!config.notifications.enabled || !account.enabled || account.pubsubTopic.isEmpty()
             || !m_tokenProvider->hasPubSubGrant(account.id))
@@ -567,16 +602,37 @@ void AppController::updatePush()
         if (!m_tokenProvider->accessToken(account.id, &token) || token.isEmpty())
             continue;
         keep.insert(account.id);
+        const QString subscription = resolvedPubSubSubscription(account);
         auto *&listener = m_push[account.id];
         if (listener && (listener->topic() != account.pubsubTopic
-                         || listener->email() != account.email)) {
+                         || listener->email() != account.email
+                         || listener->subscription() != subscription)) {
             delete listener;
             listener = nullptr;
+            if (m_scheduler.setAccountPushHealthy(account.id, false)
+                && m_initialized && !m_suspended) {
+                fallbackChecks.insert(account.id);
+            }
         }
         if (!listener) {
+            if (m_scheduler.setAccountPushHealthy(account.id, false) && m_initialized
+                && !m_suspended) {
+                fallbackChecks.insert(account.id);
+            }
             auto *network = m_options.syncNetwork ? m_options.syncNetwork.get() : &m_network;
-            listener = new GmailPush(network, account.email, account.pubsubTopic, this);
+            listener = new GmailPush(network, account.email, account.pubsubTopic,
+                                     subscription, this);
             connect(listener, &GmailPush::statusChanged, this, &AppController::settingsChanged);
+            connect(listener, &GmailPush::healthChanged, this,
+                    [this, id = account.id](bool healthy) {
+                if (!m_scheduler.setAccountPushHealthy(id, healthy)) {
+                    return;
+                }
+                if (!healthy && m_initialized && !m_suspended) {
+                    requestAccountCheck(id);
+                }
+                emit settingsChanged();
+            });
             connect(listener, &GmailPush::mailboxChanged, this,
                     [this, id = account.id](qint64 hint) {
                 // Pub/Sub can deliver duplicates and out-of-order messages. Do not
@@ -586,16 +642,48 @@ void AppController::updatePush()
                 AccountState state;
                 if (m_state.accountState(id, &state) && state.historyId >= hint)
                     return;
-                checkNow();
+                requestAccountCheck(id);
             });
         }
         listener->setToken(token);
     }
-    for (const auto &id : m_push.keys()) {
-        if (!keep.contains(id))
-            delete m_push.take(id);
+    for (const QString &id : m_push.keys()) {
+        if (keep.contains(id)) {
+            continue;
+        }
+        auto *listener = m_push.take(id);
+        const bool wasHealthy = m_scheduler.setAccountPushHealthy(id, false);
+        delete listener;
+        if (wasHealthy && m_initialized && !m_suspended && !emailForAccount(id).isEmpty()) {
+            fallbackChecks.insert(id);
+        }
     }
     setPushOnline();
+    for (const QString &id : std::as_const(fallbackChecks)) {
+        requestAccountCheck(id);
+    }
+}
+
+void AppController::requestAccountCheck(const QString &accountId)
+{
+    if (!m_initialized || m_suspended || !m_connectivity.isOnline()
+        || m_oauthInitialLoadPending || !m_scheduler.isRunning()) {
+        return;
+    }
+    if (emailForAccount(accountId).isEmpty()) {
+        return;
+    }
+    const bool authorized = std::any_of(
+        m_accountRequests.cbegin(), m_accountRequests.cend(),
+        [&](const SyncAccountRequest &request) { return request.accountId == accountId; });
+    if (!authorized) {
+        return;
+    }
+    if (m_scheduler.isCheckRunning()) {
+        m_queuedAccountChecks.insert(accountId);
+        return;
+    }
+    m_scheduler.checkAccount(accountId);
 }
 
 void AppController::setPushOnline()
@@ -625,6 +713,8 @@ void AppController::suspend()
         return;
     }
     m_suspended = true;
+    m_queuedAccountChecks.clear();
+    m_checkAfterCurrent = false;
     setPushOnline();
     if (!m_scheduler.isCheckRunning()) {
         m_scheduler.stop();

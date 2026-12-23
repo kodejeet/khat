@@ -3,6 +3,7 @@
 #include "sync/BackoffPolicy.h"
 #include "sync/SyncService.h"
 
+#include <QHash>
 #include <QList>
 #include <QMetaObject>
 #include <QObject>
@@ -16,6 +17,8 @@ class SyncScheduler : public QObject
     Q_OBJECT
 
 public:
+    static constexpr int kPushSafetyIntervalMinutes = 24 * 60;
+
     explicit SyncScheduler(SyncService *sync, QObject *parent = nullptr);
 
     // Optional. When set, checks are deferred while offline and an immediate
@@ -29,9 +32,23 @@ public:
     void setAccounts(const QList<SyncAccountRequest> &accounts);
     QList<SyncAccountRequest> accounts() const { return m_accounts; }
 
+    // A healthy Pub/Sub listener switches that account to fallback-only mode:
+    // regular interval polling stops and only the daily safety sync remains.
+    // When the listener fails, the account returns to normal polling.
+    bool setAccountPushHealthy(const QString &accountId, bool healthy);
+    bool isAccountPushHealthy(const QString &accountId) const
+    {
+        return m_pushHealthy.contains(accountId);
+    }
+
+    // Primarily used by tests to exercise the safety cadence quickly.
+    bool setPushSafetyIntervalMs(int intervalMs);
+    qint64 pushSafetyIntervalMs() const { return m_pushSafetyIntervalMs; }
+
     bool start();
     void stop();
     bool checkNow();
+    bool checkAccount(const QString &accountId);
 
     bool isRunning() const { return m_active; }
     bool isCheckRunning() const { return m_checkRunning; }
@@ -56,20 +73,28 @@ private slots:
     void handleOnlineChanged(bool online);
 
 private:
+    void beginCheck(const QList<SyncAccountRequest> &accounts);
     void finishCheck();
-    void scheduleNext(qint64 delayMs);
+    void scheduleEarliest();
     void deferForOffline();
+    qint64 intervalMs() const;
+    const SyncAccountRequest *findAccount(const QString &accountId) const;
 
     SyncService *m_sync;
     ConnectivityMonitor *m_connectivity = nullptr;
     QMetaObject::Connection m_connectivityConnection;
     QTimer m_timer;
     QList<SyncAccountRequest> m_accounts;
+    QSet<QString> m_pushHealthy;
+    QHash<QString, qint64> m_dueAtMs;
+    QList<SyncAccountRequest> m_activeCheckAccounts;
     QSet<QString> m_pendingAccounts;
     QList<SyncResult> m_results;
     QList<SyncResult> m_lastResults;
     BackoffPolicy m_backoff;
     int m_intervalMinutes = 180;
+    qint64 m_pushSafetyIntervalMs =
+        static_cast<qint64>(kPushSafetyIntervalMinutes) * 60 * 1000;
     bool m_active = false;
     bool m_checkRunning = false;
     bool m_offlineDeferred = false;

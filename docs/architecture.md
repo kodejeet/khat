@@ -30,13 +30,26 @@ and notification work. SQLite runs synchronously with a 100 ms lock
 timeout. Network and D-Bus replies arrive asynchronously.
 
 For each account that opts into inbox events and grants Pub/Sub access,
-`AppController` creates one `GmailPush` listener. It reuses the Qt network
-manager. A single outstanding HTTPS request registers or renews the watch,
-waits for a bounded batch of events, or acknowledges a batch. The listener
-caps response size and backs off independently of the regular Gmail timer.
-An event requests the same history sync as **Check now**, including the
-existing account filters, deduplication and one queued follow-up. Scheduled
-checks run even when the listener loses access.
+`AppController` creates one `GmailPush` listener bound to that account's own
+topic and dedicated pull subscription (defaulting to `<topic-name>-sub`).
+It reuses the Qt network manager. A single outstanding HTTPS request registers
+or renews the watch, waits for a bounded batch of events, or acknowledges a
+batch. The listener caps response size and backs off independently of the
+regular Gmail timer. A pulled batch is accepted only when every entry is
+well-formed and carries the account's case-folded address and a positive
+history ID; only accepted batches are acknowledged and may request a scoped
+history sync. Foreign or malformed batches are left unacknowledged, mark the
+listener unhealthy, and fall back to polling. Accepted events request the same
+account-scoped history sync as **Check now**, including the existing account
+filters, deduplication and one queued follow-up.
+
+When a listener is healthy (**Listening**), `SyncScheduler` pauses normal
+interval polling for that account and keeps only a 24-hour safety sync while
+watch renewal continues. Listener failure, isolation errors, or loss of the
+Pub/Sub grant restore ordinary interval polling and schedule an immediate
+scoped fallback check; offline state and suspend drop push health, followed by
+an immediate check on reconnection or resume. Once a listener becomes healthy
+again, its account returns to fallback-only polling.
 
 Only `khat-settings` links Qt GUI and Widgets. The daemon starts this
 helper on demand and sends account status and preferences through a
@@ -91,10 +104,12 @@ the helper. Ctrl+Q and Ctrl+W do the same. Use `khat --exit` to stop the daemon.
 ## Configuration files
 
 - `~/.config/khat/config.json`: accounts
-  (`{id, email, display_name, enabled}`) plus
-  `notifications {enabled, include_updates, show_preview,
-  poll_interval_minutes}`. Written atomically by `ConfigStore` on every
-  settings change ("Changes are saved automatically").
+  (`{id, email, display_name, enabled, pubsub_topic?, pubsub_subscription?}`)
+  plus `notifications {enabled, include_updates, show_preview,
+  poll_interval_minutes}`. Optional Pub/Sub topics and subscriptions must be
+  valid, same-project resources unique per account (case-folded). Written
+  atomically by `ConfigStore` on every settings change ("Changes are saved
+  automatically").
 - `~/.config/khat/oauth-client.json` *(optional)*: a local override for the
   Google OAuth *Desktop* client (fields of a downloaded `client_secret.json`
   are accepted directly). Mode `0600`, never committed;
@@ -142,13 +157,19 @@ Two cooperating classes, plus `BackoffPolicy`.
 
 ### SyncScheduler (`src/sync/SyncScheduler.cpp`)
 
-- Owns the single-shot check timer; interval clamp 5–1440 minutes.
-- One check fans out to every enabled account that currently has an access
-  token; a check runs while *any* account job is active and finishes when all
-  accounts reported (`checkFinished`).
-- Failed checks schedule the next attempt with bounded exponential backoff
+- Owns the single-shot check timer and per-account due times; interval clamp
+  5–1440 minutes. A scheduled check runs only the accounts whose due time has
+  arrived; `checkAccount(accountId)` checks one account for fallback and event
+  hints. A check runs while *any* account job is active and finishes when all
+  selected accounts reported (`checkFinished`). Manual checks select all
+  authorized accounts.
+- Each account with a healthy Pub/Sub listener uses the 24-hour safety cadence
+  instead of the configured interval. Losing listener health sets the account
+  due immediately for a fallback check and restores normal polling.
+- A failed result schedules that account with bounded exponential backoff
   (60 s base doubling, 30-minute cap, `Retry-After` respected but capped);
-  any later success resets backoff.
+  successful accounts keep their normal or safety cadence, and a later success
+  resets backoff.
 - While offline (per `ConnectivityMonitor` or manual simulation), checks are
   *deferred* — no requests happen; reconnecting triggers an immediate check.
 - Suspend/resume: checks are paused before suspend and resumed immediately on
@@ -188,6 +209,9 @@ network reply and discards its temporary candidate IDs.
 - `GmailClient` builds one request at a time against `gmail.googleapis.com`
   (replaceable base URL for tests) with a Bearer token and strict field
   masks, keeping responses small.
+- `GmailPush` owns per-account watch registration/renewal, bounded long-poll
+  pulls, acknowledgement, strict batch isolation, backoff, and health status
+  transitions for the optional Pub/Sub path.
 - `GmailQuery` composes the search query; int64 fields (internalDate,
   historyId) accept both JSON string and number forms.
 - `errorFromReply` maps HTTP outcomes into `GmailErrorKind` (unauthorized,

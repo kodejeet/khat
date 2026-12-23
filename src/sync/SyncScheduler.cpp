@@ -5,12 +5,21 @@
 #include <QDateTime>
 #include <QSet>
 
+#include <algorithm>
+#include <limits>
 #include <utility>
 
 namespace {
 constexpr int kMinIntervalMinutes = 5;
 constexpr int kMaxIntervalMinutes = 24 * 60;
 constexpr qint64 kMinuteMs = 60 * 1000;
+constexpr int kMinSafetyIntervalMs = 1000;
+constexpr int kMaxSafetyIntervalMs = 7 * 24 * 60 * 60 * 1000;
+
+qint64 nowMs()
+{
+    return QDateTime::currentMSecsSinceEpoch();
+}
 } // namespace
 
 SyncScheduler::SyncScheduler(SyncService *sync, QObject *parent)
@@ -30,6 +39,21 @@ SyncScheduler::SyncScheduler(SyncService *sync, QObject *parent)
     }
 }
 
+qint64 SyncScheduler::intervalMs() const
+{
+    return static_cast<qint64>(m_intervalMinutes) * kMinuteMs;
+}
+
+const SyncAccountRequest *SyncScheduler::findAccount(const QString &accountId) const
+{
+    for (const SyncAccountRequest &account : m_accounts) {
+        if (account.accountId == accountId) {
+            return &account;
+        }
+    }
+    return nullptr;
+}
+
 bool SyncScheduler::setIntervalMinutes(int minutes)
 {
     if (minutes < kMinIntervalMinutes || minutes > kMaxIntervalMinutes) {
@@ -39,7 +63,68 @@ bool SyncScheduler::setIntervalMinutes(int minutes)
         return true;
     m_intervalMinutes = minutes;
     if (m_active && !m_checkRunning && m_timer.isActive()) {
-        scheduleNext(static_cast<qint64>(m_intervalMinutes) * kMinuteMs);
+        const qint64 now = nowMs();
+        for (const SyncAccountRequest &account : std::as_const(m_accounts)) {
+            if (!m_pushHealthy.contains(account.accountId)) {
+                m_dueAtMs.insert(account.accountId, now + intervalMs());
+            }
+        }
+        scheduleEarliest();
+    }
+    return true;
+}
+
+bool SyncScheduler::setPushSafetyIntervalMs(int intervalMs)
+{
+    if (intervalMs < kMinSafetyIntervalMs || intervalMs > kMaxSafetyIntervalMs) {
+        return false;
+    }
+    if (m_pushSafetyIntervalMs == intervalMs)
+        return true;
+    m_pushSafetyIntervalMs = intervalMs;
+    if (m_active && !m_checkRunning && m_timer.isActive()) {
+        const qint64 now = nowMs();
+        for (const SyncAccountRequest &account : std::as_const(m_accounts)) {
+            if (m_pushHealthy.contains(account.accountId)) {
+                m_dueAtMs.insert(account.accountId, now + m_pushSafetyIntervalMs);
+            }
+        }
+        scheduleEarliest();
+    }
+    return true;
+}
+
+bool SyncScheduler::setAccountPushHealthy(const QString &accountId, bool healthy)
+{
+    if (accountId.isEmpty()) {
+        return false;
+    }
+    if (!findAccount(accountId)) {
+        m_pushHealthy.remove(accountId);
+        m_dueAtMs.remove(accountId);
+        return false;
+    }
+    const bool wasHealthy = m_pushHealthy.contains(accountId);
+    if (wasHealthy == healthy) {
+        return false;
+    }
+    if (healthy) {
+        m_pushHealthy.insert(accountId);
+    } else {
+        m_pushHealthy.remove(accountId);
+    }
+
+    const qint64 now = nowMs();
+    if (healthy) {
+        // Pause regular polling for this account. If a check is already in
+        // flight, finishCheck() applies the mode that is current at completion.
+        m_dueAtMs.insert(accountId, now + m_pushSafetyIntervalMs);
+    } else {
+        // A lost/failed listener resumes normal polling immediately.
+        m_dueAtMs.insert(accountId, now);
+    }
+    if (m_active && !m_checkRunning) {
+        scheduleEarliest();
     }
     return true;
 }
@@ -74,7 +159,29 @@ void SyncScheduler::setAccounts(const QList<SyncAccountRequest> &accounts)
         ids.insert(account.accountId);
         deduped.append(account);
     }
+
+    QSet<QString> previousIds;
+    for (const SyncAccountRequest &account : std::as_const(m_accounts))
+        previousIds.insert(account.accountId);
+    for (const QString &id : std::as_const(previousIds)) {
+        if (!ids.contains(id)) {
+            m_pushHealthy.remove(id);
+            m_dueAtMs.remove(id);
+        }
+    }
+    const bool idsChanged = previousIds != ids;
+    const qint64 now = nowMs();
+    for (const QString &id : std::as_const(ids)) {
+        if (!previousIds.contains(id)) {
+            m_dueAtMs.insert(id, now);
+        }
+    }
     m_accounts = deduped;
+    // Token rotation and preference updates keep existing due times. Only a
+    // changed account set needs to recompute the timer.
+    if (idsChanged && m_active && !m_checkRunning) {
+        scheduleEarliest();
+    }
 }
 
 bool SyncScheduler::start()
@@ -86,7 +193,12 @@ bool SyncScheduler::start()
     m_backoff.reset();
     m_offlineDeferred = false;
     emit runningChanged();
-    runCheck();
+    if (m_connectivity && !m_connectivity->isOnline()) {
+        emit checkDeferred();
+        deferForOffline();
+        return true;
+    }
+    beginCheck(m_accounts);
     return true;
 }
 
@@ -105,7 +217,7 @@ void SyncScheduler::stop()
 
 bool SyncScheduler::checkNow()
 {
-    if (!m_active || m_checkRunning) {
+    if (!m_active || m_checkRunning || !m_sync) {
         return false;
     }
     if (m_connectivity && !m_connectivity->isOnline()) {
@@ -114,7 +226,26 @@ bool SyncScheduler::checkNow()
         return false;
     }
     m_timer.stop();
-    runCheck();
+    beginCheck(m_accounts);
+    return true;
+}
+
+bool SyncScheduler::checkAccount(const QString &accountId)
+{
+    if (!m_active || m_checkRunning || !m_sync) {
+        return false;
+    }
+    const SyncAccountRequest *account = findAccount(accountId);
+    if (!account) {
+        return false;
+    }
+    if (m_connectivity && !m_connectivity->isOnline()) {
+        m_offlineDeferred = true;
+        emit checkDeferred();
+        return false;
+    }
+    m_timer.stop();
+    beginCheck({*account});
     return true;
 }
 
@@ -139,7 +270,7 @@ void SyncScheduler::handleOnlineChanged(bool online)
     }
     m_offlineDeferred = false;
     m_timer.stop();
-    runCheck();
+    beginCheck(m_accounts);
 }
 
 void SyncScheduler::runCheck()
@@ -153,23 +284,45 @@ void SyncScheduler::runCheck()
         return;
     }
 
+    QList<SyncAccountRequest> due;
+    if (m_accounts.isEmpty()) {
+        beginCheck(due);
+        return;
+    }
+    const qint64 now = nowMs();
+    for (const SyncAccountRequest &account : std::as_const(m_accounts)) {
+        const auto it = m_dueAtMs.constFind(account.accountId);
+        if (it == m_dueAtMs.cend() || it.value() <= now) {
+            due.append(account);
+        }
+    }
+    if (due.isEmpty()) {
+        scheduleEarliest();
+        return;
+    }
+    beginCheck(due);
+}
+
+void SyncScheduler::beginCheck(const QList<SyncAccountRequest> &accounts)
+{
     m_timer.stop();
     m_checkRunning = true;
     m_offlineDeferred = false;
     m_pendingAccounts.clear();
     m_results.clear();
+    m_activeCheckAccounts = accounts;
     m_lastCheckEpoch = QDateTime::currentSecsSinceEpoch();
     m_nextCheckEpoch = 0;
     m_lastError.clear();
     emit scheduleChanged();
     emit checkStarted();
 
-    if (m_accounts.isEmpty()) {
+    if (accounts.isEmpty()) {
         finishCheck();
         return;
     }
 
-    for (const SyncAccountRequest &account : std::as_const(m_accounts)) {
+    for (const SyncAccountRequest &account : accounts) {
         QString startError;
         if (m_sync->syncAccount(account, &startError)) {
             m_pendingAccounts.insert(account.accountId);
@@ -226,24 +379,44 @@ void SyncScheduler::finishCheck()
         }
     }
 
+    const qint64 finishMs = nowMs();
+    qint64 backoffMs = 0;
     if (allSuccess) {
         m_backoff.reset();
-        m_lastSuccessEpoch = QDateTime::currentSecsSinceEpoch();
+        m_lastSuccessEpoch = finishMs / 1000;
         m_lastError.clear();
-        if (m_connectivity && !m_connectivity->isOnline()) {
-            deferForOffline();
-        } else {
-            scheduleNext(static_cast<qint64>(m_intervalMinutes) * kMinuteMs);
-        }
     } else {
-        if (m_connectivity && !m_connectivity->isOnline()) {
-            deferForOffline();
-        } else {
-            scheduleNext(m_backoff.nextDelayMs(retryAfter));
+        backoffMs = m_backoff.nextDelayMs(retryAfter);
+    }
+
+    QSet<QString> completedAccounts;
+    for (const SyncResult &result : std::as_const(m_results)) {
+        completedAccounts.insert(result.accountId);
+        if (!findAccount(result.accountId)) {
+            continue;
+        }
+        const qint64 cadenceMs = m_pushHealthy.contains(result.accountId)
+            ? m_pushSafetyIntervalMs
+            : intervalMs();
+        m_dueAtMs.insert(result.accountId,
+                         finishMs + (result.success ? cadenceMs : backoffMs));
+    }
+    // A canceled account may have no result; keep any surviving account
+    // scheduled instead of leaving it without a due time.
+    for (const SyncAccountRequest &account : std::as_const(m_activeCheckAccounts)) {
+        if (!completedAccounts.contains(account.accountId)
+            && findAccount(account.accountId)) {
+            const qint64 cadenceMs = m_pushHealthy.contains(account.accountId)
+                ? m_pushSafetyIntervalMs
+                : intervalMs();
+            m_dueAtMs.insert(account.accountId, finishMs + cadenceMs);
         }
     }
 
-    const bool reconnect = m_offlineDeferred && m_connectivity && m_connectivity->isOnline();
+    const bool reconnect = m_offlineDeferred && m_connectivity
+        && m_connectivity->isOnline();
+    scheduleEarliest();
+
     const auto results = m_lastResults;
     emit checkFinished(results);
     if (reconnect && m_offlineDeferred)
@@ -258,7 +431,7 @@ void SyncScheduler::deferForOffline()
     emit scheduleChanged();
 }
 
-void SyncScheduler::scheduleNext(qint64 delayMs)
+void SyncScheduler::scheduleEarliest()
 {
     if (!m_active) {
         m_nextCheckEpoch = 0;
@@ -269,8 +442,21 @@ void SyncScheduler::scheduleNext(qint64 delayMs)
         deferForOffline();
         return;
     }
+    qint64 delayMs = 0;
+    if (m_accounts.isEmpty()) {
+        delayMs = intervalMs();
+    } else {
+        const qint64 now = nowMs();
+        qint64 earliest = std::numeric_limits<qint64>::max();
+        for (const SyncAccountRequest &account : std::as_const(m_accounts)) {
+            const auto it = m_dueAtMs.constFind(account.accountId);
+            earliest = qMin(earliest, it == m_dueAtMs.cend() ? now : it.value());
+        }
+        delayMs = qMax<qint64>(0, earliest - now);
+    }
     delayMs = qBound<qint64>(1000, delayMs, 2'147'483'647LL);
-    m_nextCheckEpoch = QDateTime::currentSecsSinceEpoch() + qMax<qint64>(1, delayMs / 1000);
+    m_nextCheckEpoch = QDateTime::currentSecsSinceEpoch()
+        + qMax<qint64>(1, delayMs / 1000);
     m_timer.start(static_cast<int>(delayMs));
     emit scheduleChanged();
 }
