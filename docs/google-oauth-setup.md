@@ -46,7 +46,13 @@ The built-in Desktop client secret is a public installed-app identifier, not a
 user credential: Google treats secrets shipped in desktop applications as
 non-confidential, and it cannot grant access without the user's explicit
 browser consent. User access and refresh tokens never live in source or JSON
-files; they are stored in Secret Service/GNOME Keyring.
+files; they are stored in Secret Service/GNOME Keyring. GitHub secret scanning
+flags these two public client values as `google_oauth_client_id` and
+`google_oauth_client_secret`; those alerts are false positives (and are
+resolved as such), and `.github/secret_scanning.yml` excludes only
+`src/config/OAuthClientConfig.cpp` from future path scans so the intentional
+values do not create recurring noise while the rest of the repository remains
+scanned.
 
 Do not paste real user tokens, custom client secrets, or private email content
 into this repository, an issue, a chat, or a log. A custom override file, when
