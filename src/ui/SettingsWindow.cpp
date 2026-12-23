@@ -104,19 +104,6 @@ void SettingsWindow::buildUi()
     accountsHint->setWordWrap(true);
     accountsLayout->addWidget(accountsHint);
 
-    auto *privacyNotice = new QLabel(
-        QStringLiteral("khat uses read-only Gmail metadata to show desktop notifications. "
-                       "Message bodies are never fetched or stored; tokens stay in GNOME Keyring. "
-                       "<a href=\"https://kodejeet.github.io/khat/privacy.html\">Privacy Policy</a>"),
-        accountsPage);
-    privacyNotice->setObjectName(QStringLiteral("privacyNotice"));
-    privacyNotice->setWordWrap(true);
-    privacyNotice->setTextFormat(Qt::RichText);
-    privacyNotice->setOpenExternalLinks(false);
-    accountsLayout->addWidget(privacyNotice);
-    connect(privacyNotice, &QLabel::linkActivated, this,
-            [](const QString &url) { openDesktopUrl(QUrl(url)); });
-
     m_accounts = new QTreeWidget(accountsPage);
     m_accounts->setObjectName(QStringLiteral("accountsTree"));
     m_accounts->setColumnCount(2);
@@ -148,6 +135,18 @@ void SettingsWindow::buildUi()
     m_accountMessage->setWordWrap(true);
     m_accountMessage->hide();
     accountsLayout->addWidget(m_accountMessage);
+
+    auto *privacyNotice = new QLabel(
+        QStringLiteral("Gmail access is read-only. For more, check the "
+                       "<a href=\"https://kodejeet.github.io/khat/privacy.html\">Privacy Policy</a>."),
+        accountsPage);
+    privacyNotice->setObjectName(QStringLiteral("privacyNotice"));
+    privacyNotice->setWordWrap(true);
+    privacyNotice->setTextFormat(Qt::RichText);
+    privacyNotice->setOpenExternalLinks(false);
+    accountsLayout->addWidget(privacyNotice);
+    connect(privacyNotice, &QLabel::linkActivated, this,
+            [](const QString &url) { openDesktopUrl(QUrl(url)); });
 
     connect(m_addAccount, &QPushButton::clicked, this,
             &SettingsWindow::addAccountRequested);
