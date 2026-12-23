@@ -106,9 +106,13 @@ Suggested recording sequence:
 2. Open **khat Settings** and show the Accounts tab, including the in-product
    privacy notice and read-only disclosure.
 3. Click **Add Account...** and walk through the complete Google sign-in and
-   consent flow. Keep the consent-screen language set to **English** and pause
-   so both requested scopes are clearly visible: Gmail read-only
-   (`gmail.readonly`) and Pub/Sub (`pubsub`). Grant consent.
+   consent flow for Gmail read-only. The default flow requests
+   `gmail.readonly`. To demonstrate the optional inbox-events mode (and the
+   declared `pubsub` scope), configure a demo account with a private
+   `pubsub_topic` and use **Reauthorize** so the consent screen shows both
+   `gmail.readonly` and `pubsub`. Keep the consent-screen language set to
+   **English** and pause so the full consent screen and all requested scopes
+   are clearly visible. Grant consent.
 4. Return to Settings and show the newly connected account.
 5. Show the read-only notification feature: send a test message from a second
    address, run **Check now** or wait for the next check, and show the desktop
