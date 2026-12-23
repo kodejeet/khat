@@ -144,10 +144,16 @@ void TestSettingsWindow::accountSignalsAndRemoval()
     auto *add = window.findChild<QPushButton *>(QStringLiteral("addAccountButton"));
     auto *reauth = window.findChild<QPushButton *>(QStringLiteral("reauthorizeButton"));
     auto *remove = window.findChild<QPushButton *>(QStringLiteral("removeAccountButton"));
+    auto *privacy = window.findChild<QLabel *>(QStringLiteral("privacyNotice"));
     QVERIFY(tree);
     QVERIFY(add);
     QVERIFY(reauth);
     QVERIFY(remove);
+    QVERIFY(privacy);
+    QVERIFY(privacy->text().contains(
+        QStringLiteral("https://kodejeet.github.io/khat/privacy.html")));
+    QVERIFY(privacy->text().contains(QStringLiteral("read-only")));
+    QCOMPARE(privacy->openExternalLinks(), false);
 
     QCOMPARE(tree->topLevelItemCount(), 2);
     QCOMPARE(tree->topLevelItem(0)->data(0, Qt::UserRole).toString(),

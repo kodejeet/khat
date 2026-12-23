@@ -12,11 +12,13 @@ Last reviewed against official Google and App Defense Alliance documentation:
 | Item | Status |
 | --- | --- |
 | Built-in public Desktop OAuth client | Implemented on `feat/public-distribution`; local `oauth-client.json` is now an optional override |
-| Public website and policies | **Live** at `https://kodejeet.github.io/khat/` (served from the `gh-pages` branch); installer at `/install` |
-| Google Auth Platform Branding | Homepage, privacy, terms, and authorized domain `kodejeet.github.io` saved (Testing status) |
+| Public website and policies | **Live** at `https://kodejeet.github.io/khat/` (served from the `gh-pages` branch); installer at `/install`. The root host `https://kodejeet.github.io/` now redirects to `/khat/`. |
+| Google Auth Platform Audience | Published to **In production** (External user type); Google now requires verification |
+| Google Auth Platform Branding | Homepage, privacy, terms, and authorized domain `kodejeet.github.io` saved. A prior branding check reported the homepage URL was not registered to the owner. |
 | Google Auth Platform Data Access | `https://www.googleapis.com/auth/gmail.readonly` (restricted) and `https://www.googleapis.com/auth/pubsub` (sensitive, optional inbox events) saved |
-| Google Search Console | URL-prefix property `https://kodejeet.github.io/khat/` verified via HTML meta tag; DNS / root-host ownership is not verified |
-| Google OAuth verification | **Not submitted**; app remains External / Testing in the last console inspection |
+| Google Search Console | URL-prefix properties `https://kodejeet.github.io/` and `https://kodejeet.github.io/khat/` verified via HTML meta tag (the root redirect page also carries the meta tag). DNS / domain property is not verified. |
+| Google OAuth verification | **Branding not yet re-verified; verification not submitted.** Google's branding check asks to verify homepage ownership and wait 24 hours before retrying. |
+| Demo video | **Not recorded** |
 | Google security assessment (CASA) | **Not initiated**; no assessment fee or assessor engaged |
 | Google-owned verification of a custom domain | **Not complete** |
 
@@ -86,7 +88,37 @@ Google's published verification requirements and submission guide call for:
 The application's built-in Desktop client is an installed-app public client
 with PKCE and a loopback redirect. There is no developer backend, analytics,
 telemetry, or server-side storage. The privacy policy at `site/privacy.html`
-reflects those practices and includes the Limited Use disclosure.
+reflects those practices and includes the Limited Use disclosure. The Settings
+window's **Accounts** tab visibly discloses the read-only metadata use and
+links to the same privacy policy as an in-product notice.
+
+## Demo video checklist
+
+Google requires a link to a demonstration video that shows the end-to-end app
+flow, the complete OAuth consent screen in English with the exact requested
+scopes, and the app functionality that uses those scopes. Prepare the file
+without exposing real personal email addresses, message contents, or tokens.
+
+Suggested recording sequence:
+
+1. Show the khat project page (`https://kodejeet.github.io/khat/`) and its
+   privacy-policy link.
+2. Open **khat Settings** and show the Accounts tab, including the in-product
+   privacy notice and read-only disclosure.
+3. Click **Add Account...** and walk through the complete Google sign-in and
+   consent flow. Keep the consent-screen language set to **English** and pause
+   so both requested scopes are clearly visible: Gmail read-only
+   (`gmail.readonly`) and Pub/Sub (`pubsub`). Grant consent.
+4. Return to Settings and show the newly connected account.
+5. Show the read-only notification feature: send a test message from a second
+   address, run **Check now** or wait for the next check, and show the desktop
+   notification. Use a clean demo mailbox/test message without personal data.
+6. Show the Status tab and the absence of any send, delete, compose, or modify
+   message actions.
+7. Optionally show **Remove...** and confirm the app's disconnect/revoke flow.
+
+Keep the video focused (roughly 2–4 minutes is sufficient), with clear English
+voiceover or captions.
 
 ## Security assessment (CASA) analysis
 
@@ -124,6 +156,36 @@ No paid assessor, scan, or Google Cloud paid service has been engaged for
 khat. Any CASA requirement or cost will be evaluated only after Google
 responds during verification and with explicit maintainer approval.
 
+## Scope justifications (draft for Data Access)
+
+`https://www.googleapis.com/auth/gmail.readonly`:
+
+> khat is a local GNOME desktop notifier for the user's own Gmail inbox. It
+> uses gmail.readonly to call users.messages.list and users.history.list for
+> message IDs, and users.messages.get with format=metadata and only
+> From/Subject headers, internalDate, labelIds, and the short snippet for
+> messages that match the user's inbox/notification preferences. It compares
+> this metadata with a local baseline to show desktop notifications. Message
+> bodies and attachments are never fetched or stored, and no write, send,
+> delete, or label-modification calls are made. gmail.metadata is insufficient
+> because it omits the short message snippet used by the optional preview;
+> gmail.modify adds write permissions that are not needed. Tokens stay in
+> GNOME Keyring; there is no server, telemetry, or sharing.
+
+`https://www.googleapis.com/auth/pubsub`:
+
+> khat is a local GNOME desktop mail notifier. Pub/Sub is optional and
+> opt-in: the default mode polls Gmail only and does not request this scope.
+> When a user configures their own private Cloud Pub/Sub topic (with no
+> developer backend or shared topic), khat uses this scope only for Pub/Sub
+> pull and acknowledge on the matching user-owned subscription, while Gmail
+> users.watch publishes inbox-change hints to that topic. The hint contains
+> only the account address and history ID; khat then reads Gmail with
+> gmail.readonly. No other Pub/Sub administration or data access is used.
+> Google publishes no narrower Pub/Sub OAuth scope; pubsub is the minimum
+> available scope for pull and acknowledge. Tokens remain in GNOME Keyring and
+> data stays local.
+
 ## Submission checklist and remaining actions
 
 These are the concrete steps to complete after the blockers below:
@@ -136,20 +198,23 @@ These are the concrete steps to complete after the blockers below:
       `https://khat.github.io/` still requires control of that hostname or a
       custom domain.
 - [x] In Google Auth Platform → **Branding**, save the homepage,
-      privacy-policy URL, terms URL, and authorized domain `kodejeet.github.io`
-      (app still in Testing). Add a compliant logo if desired.
+      privacy-policy URL, terms URL, and authorized domain `kodejeet.github.io`.
 - [x] In **Data Access**, declare `gmail.readonly` and the optional Pub/Sub
       scope. Confirm the production project has the Gmail API enabled.
 - [x] Verify the Search Console URL-prefix property
       `https://kodejeet.github.io/khat/` with the HTML meta tag kept in
       `site/index.html`.
-- [ ] Obtain domain-level verification acceptable to Google: verify ownership
-      of the root host/custom domain and the applicable DNS property; a
-      `github.io` URL-prefix property may not satisfy Google's ownership check.
-- [ ] Review the Google Auth Platform **Audience** page and decide whether to
-      publish the app from Testing to In production. Publishing is the point
-      at which verification review applies; do not submit with placeholder
-      URLs or unresolved domain ownership.
+- [x] Publish the app from Testing to **In production** on the **Audience**
+      page. Google now reports that verification is required.
+- [x] Publish the root host `https://kodejeet.github.io/` (redirecting to
+      `/khat/`, with the Search Console verification meta tag) and verify the
+      root URL-prefix property in Search Console to address Google's branding
+      check finding that the homepage URL was not registered to the owner.
+- [ ] After Google's 24-hour propagation window (following root verification on
+      2026-12-23), re-run branding verification in Google Auth Platform, then
+      complete data-access verification. This is still a `github.io`
+      URL-prefix property; Google may still require a custom domain/DNS
+      property it considers owner-verifiable.
 - [ ] Record a demo video showing the real Settings flow, Google consent
       screen, read-only Gmail check, desktop notification, and the absence of
       any write/send/delete actions.
@@ -160,23 +225,27 @@ These are the concrete steps to complete after the blockers below:
 
 ## Blockers
 
-1. **Exact hostname `khat.github.io` is unavailable.** Another GitHub user owns
-   the `khat` account. The fallback project Pages path
-   `https://kodejeet.github.io/khat/` has a Search Console URL-prefix property
-   verified via HTML meta tag, but no DNS/root-host property for
-   `kodejeet.github.io` could be verified because GitHub controls that
-   subdomain's DNS. Google may reject third-party-hosted homepage/privacy pages
-   or require a custom domain controlled by the maintainer; a custom domain is
-   the most reliable long-term fix.
-2. **New release required for built-in OAuth client.** The existing stable
+1. **Exact hostname `khat.github.io` is unavailable; custom domain ownership
+   is unresolved.** Another GitHub user owns the `khat` account. The fallback
+   `https://kodejeet.github.io/` root URL-prefix and
+   `https://kodejeet.github.io/khat/` URL-prefix are verified in Search Console
+   via HTML meta tags, but a DNS/domain property for `kodejeet.github.io`
+   cannot be verified because GitHub controls that subdomain's DNS. Google may
+   reject third-party-hosted homepage/privacy pages or require a custom domain
+   controlled by the maintainer; a custom domain is the most reliable long-term
+   fix.
+2. **Branding re-verification cooldown and demo video.** Google's branding
+   check failed on the earlier attempt because homepage ownership was not yet
+   registered. Root-site verification is complete, but Google requires a
+   24-hour wait before retrying, and a demo video still must be recorded before
+   verification submission.
+3. **New release required for built-in OAuth client.** The existing stable
    release `v0.1.2` predates the built-in Desktop client and updated
    installer. It remains published unchanged until the maintainer approves and
    releases the new branch.
-3. **Google console changes and verification submission require maintainer
-   authorization.** Publishing the External app, submitting verification,
-   accepting Google review terms, completing domain-level verification, and
-   any paid CASA assessor engagement are actions for the project owner. No
-   approval or completion is claimed here.
+4. **No paid CASA assessor authorized.** Any CASA requirement or cost will be
+   evaluated only after Google responds during verification and with explicit
+   maintainer approval.
 
 ## References
 
