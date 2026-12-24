@@ -34,6 +34,10 @@ signals:
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void changeEvent(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
     void saveNotificationSettings();
@@ -47,6 +51,9 @@ private:
     void setAuthorizationBusy(bool busy);
     void setAccountMessage(const QString &message, bool error);
     void buildUi();
+    void setupWindowChrome();
+    void updateResizeGrips();
+    void showWindowMenu(const QPoint &globalPos);
     QWidget *buildAccountsPage();
     QWidget *buildNotificationsPage();
     QWidget *buildStatusPage();
@@ -81,4 +88,11 @@ private:
     QLabel *m_connection = nullptr;
     QLabel *m_lastError = nullptr;
     QPushButton *m_checkNow = nullptr;
+
+    QWidget *m_sidebar = nullptr;
+    QWidget *m_titleBar = nullptr;
+    QPushButton *m_maxButton = nullptr;
+    bool m_frameless = false;
+    bool m_windowActive = true;
+    QList<QWidget *> m_resizeGrips;
 };
