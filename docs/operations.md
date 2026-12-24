@@ -152,11 +152,12 @@ therefore neither acknowledged nor used as notification hints.
 
 ### Memory
 
-The resident process is `khat`. With Settings open, count the separate
-`khat-settings` process too. Compare PSS in `/proc/<pid>/smaps_rollup`
-under the same conditions. RSS counts shared libraries in full for each
-process. The [local benchmark](../tests/BENCHMARK.md) includes fake mail
-and a temporary database, so measure the installed daemon separately.
+The resident process is `khatd` (installed at `$PREFIX/libexec/khat/khatd`).
+With Settings open, count the separate `khat-settings` process too. Compare
+PSS in `/proc/<pid>/smaps_rollup` under the same conditions. RSS counts shared
+libraries in full for each process. The [local benchmark](../tests/BENCHMARK.md)
+includes fake mail and a temporary database, so measure the installed daemon
+separately.
 
 A sync stages candidate IDs in a temporary SQLite table and handles up to
 32 metadata records per batch. Between checks, timers and D-Bus events

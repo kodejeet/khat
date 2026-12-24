@@ -2,9 +2,22 @@
 
 This guide covers a per-user installation on Ubuntu GNOME. It does not install a
 system-wide daemon and does not require root after the build dependencies are
-present. The user service runs `khat`. Opening Settings starts a helper
-called `khat-settings` beside it. Always install both from the same build.
-Closing the window exits the helper and leaves polling active.
+present. The build produces a single headless background daemon (`khatd`) and two
+independently optional frontends: the command-line tool (`khat`) and the
+Settings window (`khat-settings`). Choose one of three installation profiles:
+
+- **CLI only** (`--cli` / `-DKHAT_BUILD_CLI=ON -DKHAT_BUILD_GUI=OFF`): builds
+  and installs `khatd`, `khat`, `khat.1`, hicolor icons, `khat.service`, and a
+  minimal `NoDisplay=true` desktop entry for GNOME notification identity. Does
+  not require `Qt6Gui` or `Qt6Widgets`.
+- **GUI only** (`--gui` / `-DKHAT_BUILD_CLI=OFF -DKHAT_BUILD_GUI=ON`): builds
+  and installs `khatd`, `khat-settings`, hicolor icons, `khat.service`, and the
+  application desktop entry. Works independently without the `khat` CLI.
+- **Both** (`--both`, default): installs `khatd`, `khat`, and `khat-settings`.
+
+Always install components from the same build. Closing the Settings window
+exits `khat-settings` and releases GUI memory while `khatd` continues
+monitoring (when **Run in background** is enabled).
 
 Verified on Ubuntu 26.04.1 LTS, GNOME Shell 50.1, Qt 6.10.2, CMake 4.2.3, and
 GCC 15.2. The build requires Qt 6.5 or newer and CMake 3.21 or newer; Ubuntu
@@ -80,16 +93,31 @@ Alternatively, `install.sh` automates steps 1–3 (plus dependency checks, icon
 cache refresh, and enabling the systemd user service):
 
 ```sh
-./install.sh                       # default prefix: $HOME/.local
-./install.sh --no-systemd          # skip the systemd user unit
+./install.sh                       # interactive profile menu (defaults to Both)
+./install.sh --cli                 # CLI only (no QtGui/QtWidgets required)
+./install.sh --gui                 # GUI only
+./install.sh --both                # CLI and GUI (default for non-interactive)
+./install.sh --no-systemd          # skip enabling/starting khat.service
+./install.sh --prefix="$HOME/.local"
+./install.sh --non-interactive
 curl -fsSL https://kodejeet.github.io/khat/install | bash -s -- --version=v0.1.32
 curl -fsSL https://kodejeet.github.io/khat/install | bash
 ```
 
+The installer builds and stages into a temporary directory before modifying
+`$PREFIX`, backs up existing managed files, and rolls back automatically if
+installation fails or is interrupted. On upgrades without an explicit profile
+flag, it preserves the previously installed profile from
+`$PREFIX/share/khat-meta/profile` and preserves whether `khat.service` was
+enabled or disabled.
+
 When run through `curl`, the installer downloads the latest published release
 source archive from GitHub, verifies it extracted a khat source tree, builds it
 for the current user, and cleans up its temporary directory. Use
-`KHAT_VERSION=v0.1.32` (or `--version=`) to select a specific tag or branch.
+`KHAT_VERSION=v0.1.32` (or `--version=`) to select a specific tag or branch,
+and `KHAT_PROFILE=cli|gui|both` to preselect a profile. Older releases that
+predate modular frontends (such as `v0.1.32`) automatically build with the
+legacy configuration.
 The site and policies are at <https://kodejeet.github.io/khat/>.
 
 `uninstall.sh` removes the per-user installation again (see step 9).
@@ -103,16 +131,17 @@ systemd unit contain the absolute installed binary path:
 cmake --install build
 ```
 
-The default per-user installation creates:
+The default per-user installation creates (depending on profile):
 
-- `~/.local/bin/khat`
-- `~/.local/bin/khat-settings`
-- `~/.local/share/applications/khat.desktop`
-- `~/.local/share/systemd/user/khat.service`
+- `~/.local/libexec/khat/khatd` (all profiles — headless daemon)
+- `~/.local/bin/khat` (`cli`, `both` — command-line frontend)
+- `~/.local/bin/khat-settings` (`gui`, `both` — Settings GUI)
+- `~/.local/share/applications/khat.desktop` (full launcher for `gui`/`both`; `NoDisplay=true` notification identity entry for `cli`)
+- `~/.local/share/systemd/user/khat.service` (all profiles — runs `khatd --foreground`)
 - `~/.local/share/icons/hicolor/<size>x<size>/apps/khat.png` for
-  16, 22, 24, 32, 48, 64, 128, 256, and 512 pixel icons
-- `~/.local/share/man/man1/khat.1`, the `khat(1)` manual page (`man khat`,
-  `whatis khat`)
+  16, 22, 24, 32, 48, 64, 128, 256, and 512 pixel icons (all profiles)
+- `~/.local/share/man/man1/khat.1` (`cli`, `both` — `man khat`)
+- `~/.local/share/khat-meta/profile` (all profiles — installed profile metadata, separate from `~/.local/share/khat/state.db`)
 
 The desktop entry and notifications use the icon name `khat`, which
 resolves through the hicolor theme. The source artwork and the Windows `.ico`
@@ -208,7 +237,7 @@ systemctl --user enable --now khat.service
 systemctl --user status khat.service
 ```
 
-The service runs `khat --background` after
+The service runs `khatd --foreground` after
 `graphical-session.target`, is stopped with that target at logout, and restarts
 on failure. It does not require root. The desktop menu entry can be used at the
 same time; the second process forwards a request to the running service instead

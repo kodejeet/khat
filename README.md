@@ -39,8 +39,9 @@ instead of waiting for the search index to catch up.</p>
   <img src="https://img.shields.io/badge/Ubuntu-24.10%2B-E95420.svg" alt="Ubuntu 24.10 or newer">
 </p>
 
-- **Small and native** — a C++/Qt 6 background process with a separate
-  Settings window that loads only when opened
+- **Small and native** — a single headless C++/Qt 6 daemon (`khatd`) with
+  independently optional CLI (`khat`) and Settings GUI (`khat-settings`)
+  frontends that load only when used
 - **Low-frequency, but instant on demand** — background checks default to every
   3 hours (configurable 5 min – 24 h), and a manual check is immediate because
   khat reads Gmail's change feed instead of waiting for search indexing
@@ -76,6 +77,10 @@ source and starts the systemd user service:
 
 ```sh
 curl -fsSL https://kodejeet.github.io/khat/install | bash
+# Or pick a profile directly:
+./install.sh --cli      # lightweight CLI only (no QtGui/QtWidgets required)
+./install.sh --gui      # graphical interface only
+./install.sh --both     # CLI and GUI (default)
 ```
 
 Public website and policies: <https://kodejeet.github.io/khat/>.
@@ -135,20 +140,35 @@ Google Cloud setup.
 ## Usage
 
 ```sh
+khat status [--json]            # show daemon, sync, and account status (read-only)
+khat check [--account ID|EMAIL] # trigger immediate Gmail check
+khat account list|add|remove|reauthorize|enable|disable|rename|pubsub ...
+khat notify show|enable|disable|preview|updates|interval|test
+khat config show|get|set|validate|path
+khat oauth status               # read-only OAuth client & grant diagnostics
+khat service status|start|stop|restart|pause|resume|background|autostart|logs
+khat settings open|close        # open or close Settings (exit 8 if GUI not installed)
+khat privacy [--open]           # privacy summary and documentation links
+
+# Backward-compatible flags:
 khat --settings       # open or focus the single Settings window
 khat --close-settings # close only the window and keep checking mail
-khat --background   # run as the background notifier (detaches; systemd unit uses --foreground)
-khat --check-now    # tell a running instance to check and notify immediately
-khat --exit         # stop all khat instances of the current user
+khat --background     # start detached khatd (--foreground execs khatd --foreground)
+khat --check-now      # tell khatd to check and notify immediately
+khat --exit           # stop khatd (and any legacy khat daemon) for this user
 ```
 
 Settings uses a unified borderless dark charcoal theme with a sidebar for
-**Accounts**, **Notifications**, and **Status**. Ctrl+Tab and Ctrl+Shift+Tab
-cycle through these sections.
+**Accounts**, **Notifications**, **Status**, and **System** (run in
+background, start at login, pause/resume monitoring, quit khat, OAuth
+diagnostics, and links). Ctrl+Tab and Ctrl+Shift+Tab cycle through these
+sections.
 
-One `khat` process checks mail for all accounts. Opening Settings starts one
-`khat-settings` process. Reopening focuses it. Closing the window, Ctrl+Q
-and Ctrl+W leave the mail checker running. Use `khat --exit` to stop both.
+One `khatd` daemon checks mail for all accounts. Opening Settings starts one
+`khat-settings` process over the local socket; reopening focuses it. Closing
+the window, Ctrl+Q, and Ctrl+W leave `khatd` running when **Run in background**
+is enabled. Use **System → Quit khat** or `khat --exit` to stop both.
+See `man khat` for full CLI documentation.
 
 ## Documentation
 

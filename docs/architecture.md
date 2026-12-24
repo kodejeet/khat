@@ -25,9 +25,26 @@ use, quota, troubleshooting) and [notifications-and-dnd.md](notifications-and-dn
 
 ## Process model
 
-The `khat` daemon uses QCoreApplication and owns OAuth, Gmail, SQLite
-and notification work. SQLite runs synchronously with a 100 ms lock
-timeout. Network and D-Bus replies arrive asynchronously.
+A single headless resident daemon, `khatd` (`src/daemon/daemon_main.cpp`,
+installed at `$PREFIX/libexec/khat/khatd`), uses `QCoreApplication` and owns
+OAuth, Gmail, Pub/Sub, SQLite, scheduling, notifications, and atomic
+configuration updates. SQLite runs synchronously with a 100 ms lock timeout.
+Network and D-Bus replies arrive asynchronously.
+
+Two frontends are independently optional at build/install time:
+
+- **`khat` CLI** (`KHAT_BUILD_CLI`, `src/cli/`): links only `khat_config`,
+  `khat_ipc`, `Qt6::Core`, and `Qt6::Network` (no `Qt6Gui`, `Qt6Widgets`,
+  `Qt6Sql`, or `Qt6DBus`). Talks to `khatd` over `instance.sock` using
+  JSON-lines v2 IPC (and legacy v1 text compatibility). Read-only commands
+  never spawn `khatd`.
+- **`khat-settings` GUI** (`KHAT_BUILD_GUI`, `src/ui/`): links `khat_ui`,
+  `khat_ipc`, `Qt6::Widgets`, and `Qt6::Network` (no `Qt6Sql` or direct
+  `Qt6DBus`). Attaches to `khatd` via `ui.attach` over `instance.sock`,
+  receives coalesced snapshots (with backpressure), and sends validated
+  partial `config_patch` and `account_update` mutations so concurrent CLI and
+  GUI edits never overwrite each other. OAuth tokens and message contents stay
+  out of the IPC protocol.
 
 For each account that opts into inbox events and grants Pub/Sub access,
 `AppController` creates one `GmailPush` listener bound to that account's own
@@ -51,39 +68,50 @@ scoped fallback check; offline state and suspend drop push health, followed by
 an immediate check on reconnection or resume. Once a listener becomes healthy
 again, its account returns to fallback-only polling.
 
-Only `khat-settings` links Qt GUI and Widgets. The daemon starts this
-helper on demand and sends account status and preferences through a
-private pipe. The helper returns actions on a second pipe. The daemon
-validates them against the current configuration. OAuth tokens and
-message contents stay out of this protocol. Closing the window ends
-the helper. Ctrl+Q and Ctrl+W do the same. Use `khat --exit` to stop the daemon.
+Only `khat-settings` links Qt GUI and Widgets. Closing the window ends the GUI
+process and releases its memory while `khatd` keeps polling when
+**Run in background** (`run_in_background`) is enabled. Disabling
+**Run in background** cleanly stops `khatd` (exit 0) when Settings closes; it
+is independent of **Start at login** (`khat.service`). Use **System → Quit
+khat** or `khat --exit` to stop the daemon immediately.
 
-- **Single instance** (`src/app/SingleInstance.{h,cpp}`): the first process
-  creates `$XDG_RUNTIME_DIR/khat` (owner-only) and starts a private
-  `QLocalServer` at `instance.sock`. Later launches forward `--settings` /
-  `--check-now` to the running process over that socket and exit
-  immediately. The daemon also holds a nonblocking lock on the state
-  directory so different runtime directories cannot create two mail checkers
-  for the same profile.
+- **IPC & Daemon Router** (`src/ipc/`, `src/daemon/DaemonCommandRouter.{h,cpp}`):
+  uses Qt's `QLocalServer` / `QLocalSocket` with `SO_PEERCRED` UID checks,
+  bounded concurrent clients (32), idle timeout (5 s), request/response size
+  caps, outbound UI backpressure coalescing, dual v1 text + v2 JSON-lines
+  framing, and cancel-on-disconnect for streaming OAuth commands.
+- **Single instance** (`src/app/SingleInstance.{h,cpp}`): `khatd` creates
+  `$XDG_RUNTIME_DIR/khat` (owner-only) and listens on `instance.sock`, plus
+  holds a nonblocking lock on the state directory so different runtime
+  directories cannot create two mail checkers for the same profile.
+- **UI session** (`src/app/UiSession.{h,cpp}`): manages the single attached
+  `khat-settings` socket, launches `khat-settings --socket <path>` on demand,
+  enforces single-window behavior (`already_open: true`), and handles
+  close/reopen races cleanly.
 - **Unix signals** (`src/app/UnixSignalHandler.{h,cpp}`): SIGTERM/SIGINT/SIGHUP
   are converted into a normal Qt quit so state is flushed by the regular
   shutdown path.
 - **PowerMonitor** (`src/app/PowerMonitor.{h,cpp}`): subscribes to logind's
   `PrepareForSleep`, so the scheduler can pause before suspend and run an
-  immediate check on resume.
+  immediate check on resume. (Manual **Pause** always persists across
+  suspend/resume, token refresh, reconnect, config changes, and Pub/Sub events
+  until explicitly resumed.)
 
 ## Modules
 
 | Directory | Responsibility |
 | --- | --- |
-| `src/app` | Controller wiring, single-instance socket, suspend handling, signal handling |
+| `src/app` | Controller wiring, single-instance socket, UI session manager, suspend/signal handling |
+| `src/daemon` | `khatd` entry point and `DaemonCommandRouter` (v1/v2 IPC routing & caching) |
+| `src/ipc` | Shared Qt `QLocalSocket` client, protocol codec, daemon launcher, `ServiceControl`, `/proc` matching |
+| `src/cli` | Optional `khat` CLI frontend (commands, JSON/human output, legacy flag compatibility) |
 | `src/config` | `config.json`, optional `oauth-client.json` override, built-in OAuth client, `AppPaths` |
 | `src/auth` | OAuth (PKCE loopback), token client, Secret Service storage, proactive refresh |
 | `src/sync` | Scheduler (intervals/backoff), sync job state machine, exponential backoff |
 | `src/gmail` | Gmail API client: history/list/metadata/profile requests, error mapping, query building |
 | `src/state` | SQLite persistence (accounts, seen messages, history cursor) |
 | `src/notify` | Notification content builder, dedupe dispatcher, freedesktop D-Bus backend |
-| `src/ui` | The minimal settings window |
+| `src/ui` | Optional `khat-settings` dark Qt6 Widgets frontend and modal account dialogs |
 | `src/connectivity` | NetworkManager online/offline indication (simulatable) |
 | `src/model` | The `MessageSummary` value type shared by all subsystems |
 
