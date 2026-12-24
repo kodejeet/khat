@@ -103,7 +103,11 @@ qt_add_executable(khat
     src/main.cpp
 )
 
-add_library(khat_ui STATIC src/ui/SettingsWindow.cpp src/ui/SettingsWindow.h)
+add_library(khat_ui STATIC
+    src/ui/AccountDelegate.cpp src/ui/AccountDelegate.h
+    src/ui/SettingsWindow.cpp src/ui/SettingsWindow.h
+    src/ui/SettingsStyle.cpp src/ui/SettingsStyle.h
+)
 target_link_libraries(khat_ui PUBLIC khat_config Qt6::Widgets)
 
 qt_add_executable(khat-settings src/ui/settings_main.cpp)

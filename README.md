@@ -25,9 +25,9 @@ instead of waiting for the search index to catch up.</p>
 </p>
 
 <p align="center">
-  <img src="site/assets/screenshots/khat-settings-notifications.png" alt="khat settings Notifications tab" width="410">
+  <img src="site/assets/screenshots/khat-settings-notifications.png" alt="khat Settings showing notification preferences" width="410">
   &nbsp;
-  <img src="site/assets/screenshots/khat-settings-status.png" alt="khat settings Status tab" width="410">
+  <img src="site/assets/screenshots/khat-settings-status.png" alt="khat Settings showing sync status" width="410">
 </p>
 
 <p align="center"><sub>Real khat Settings screenshots using demo accounts and data.</sub></p>
@@ -142,6 +142,9 @@ khat --background   # run as the background notifier (detaches; systemd unit use
 khat --check-now    # tell a running instance to check and notify immediately
 khat --exit         # stop all khat instances of the current user
 ```
+
+Settings uses a dark theme. Choose **Accounts**, **Notifications**, or **Status**
+in the sidebar. Ctrl+Tab and Ctrl+Shift+Tab cycle through these sections.
 
 One `khat` process checks mail for all accounts. Opening Settings starts one
 `khat-settings` process. Reopening focuses it. Closing the window, Ctrl+Q

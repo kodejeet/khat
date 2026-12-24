@@ -2,32 +2,135 @@
 
 #include "app/OpenUrl.h"
 #include "config/ConfigStore.h"
+#include "ui/AccountDelegate.h"
+#include "ui/SettingsStyle.h"
 
 #include <QAction>
 #include <QApplication>
-#include <QCheckBox>
+#include <QButtonGroup>
 #include <QCloseEvent>
 #include <QDateTime>
-#include <QFont>
-#include <QFormLayout>
-#include <QHBoxLayout>
 #include <QHash>
 #include <QHeaderView>
-#include <QJsonArray>
 #include <QKeySequence>
+#include <QJsonArray>
 #include <QLabel>
 #include <QLocale>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
-#include <QTabWidget>
+#include <QStackedWidget>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
 #include <utility>
 
+using SettingsStyle::Symbol;
+using SettingsStyle::icon;
+
 namespace {
+QLabel *label(const QString &text, QWidget *parent, bool secondary = false)
+{
+    auto *result = new QLabel(text, parent);
+    result->setTextFormat(Qt::PlainText);
+    result->setProperty("secondary", secondary);
+    result->setWordWrap(true);
+    return result;
+}
+
+void emphasize(QWidget *widget, qreal scale = 1)
+{
+    QFont font = widget->font();
+    font.setWeight(scale > 1 ? QFont::Bold : QFont::DemiBold);
+    if (font.pointSizeF() > 0)
+        font.setPointSizeF(font.pointSizeF() * scale);
+    else
+        font.setPixelSize(qRound(font.pixelSize() * scale));
+    widget->setFont(font);
+}
+
+void setTextColor(QLabel *label, QRgb color)
+{
+    auto palette = label->palette();
+    palette.setColor(QPalette::WindowText, color);
+    label->setPalette(palette);
+}
+
+QLabel *symbolLabel(Symbol symbol, QWidget *parent, int size = 19, QRgb color = SettingsStyle::muted)
+{
+    auto *result = new QLabel(parent);
+    result->setFixedSize(size, size);
+    result->setScaledContents(true);
+    result->setPixmap(icon(symbol, color).pixmap(72, 72));
+    return result;
+}
+
+QPushButton *actionButton(const QString &name, const QString &text, Symbol symbol, QWidget *parent)
+{
+    auto *button = new QPushButton(icon(symbol, SettingsStyle::background), text, parent);
+    button->setObjectName(name);
+    button->setProperty("primary", true);
+    button->setCursor(Qt::PointingHandCursor);
+    return button;
+}
+
+QVBoxLayout *pageLayout(QWidget *page, const QString &title, const QString &subtitle,
+                        QWidget *action = nullptr)
+{
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(30, 30, 30, 24);
+    layout->setSpacing(10);
+    auto *header = new QHBoxLayout;
+    auto *heading = new QLabel(title, page);
+    emphasize(heading, 1.8);
+    header->addWidget(heading, 1);
+    heading->setMinimumHeight(38);
+    if (action)
+        header->addWidget(action);
+    layout->addLayout(header);
+    layout->addWidget(label(subtitle, page, true));
+    layout->addSpacing(6);
+    return layout;
+}
+
+QVBoxLayout *groupLayout(QVBoxLayout *page)
+{
+    auto *group = new QFrame;
+    group->setObjectName(QStringLiteral("group"));
+    auto *layout = new QVBoxLayout(group);
+    layout->setContentsMargins(18, 2, 18, 2);
+    layout->setSpacing(0);
+    page->addWidget(group);
+    return layout;
+}
+
+QHBoxLayout *groupRow(QVBoxLayout *group, Symbol symbol)
+{
+    if (group->count()) {
+        auto *line = new QFrame;
+        line->setObjectName(QStringLiteral("divider"));
+        line->setFixedHeight(1);
+        group->addWidget(line);
+    }
+    auto *row = new QHBoxLayout;
+    row->setContentsMargins(0, 15, 0, 15);
+    row->setSpacing(14);
+    row->addWidget(symbolLabel(symbol, group->parentWidget()));
+    group->addLayout(row);
+    return row;
+}
+
+QScrollArea *scrollable(QWidget *page)
+{
+    auto *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    page->setPalette(SettingsStyle::darkPalette());
+    scroll->setWidget(page);
+    return scroll;
+}
+
 QString formatEpoch(qint64 seconds)
 {
     if (seconds <= 0) {
@@ -58,11 +161,11 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     setWindowTitle(QStringLiteral("khat Settings"));
     setWindowIcon(QApplication::windowIcon());
     setMinimumSize(620, 440);
-    resize(700, 500);
+    resize(760, 480);
+    setPalette(SettingsStyle::darkPalette());
+    setStyleSheet(SettingsStyle::styleSheet());
     buildUi();
     installCloseShortcut();
-    m_accountMessage->setTextFormat(Qt::PlainText);
-    m_lastError->setTextFormat(Qt::PlainText);
     connect(this, &SettingsWindow::addAccountRequested, this, [this] {
         emit commandRequested({{"action", "add"}});
     });
@@ -92,173 +195,288 @@ void SettingsWindow::closeEvent(QCloseEvent *event)
 
 void SettingsWindow::buildUi()
 {
-    auto *root = new QVBoxLayout(this);
-    auto *tabs = new QTabWidget(this);
-    root->addWidget(tabs);
+    auto *root = new QHBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
 
-    auto *accountsPage = new QWidget(tabs);
-    auto *accountsLayout = new QVBoxLayout(accountsPage);
-    auto *accountsHint = new QLabel(
-        QStringLiteral("Notifications are checked independently for each connected account."),
-        accountsPage);
-    accountsHint->setWordWrap(true);
-    accountsLayout->addWidget(accountsHint);
+    auto *sidebar = new QFrame(this);
+    sidebar->setObjectName(QStringLiteral("sidebar"));
+    sidebar->setMinimumWidth(176);
+    auto *navigation = new QVBoxLayout(sidebar);
+    navigation->setContentsMargins(12, 26, 12, 24);
+    navigation->setSpacing(5);
+    auto *brand = new QHBoxLayout;
+    brand->setContentsMargins(12, 0, 0, 0);
+    brand->setSpacing(10);
+    auto *logo = new QLabel(sidebar);
+    logo->setPixmap(windowIcon().pixmap(QSize(36, 36), devicePixelRatioF()));
+    brand->addWidget(logo);
+    auto *name = new QLabel(QStringLiteral("khat"), sidebar);
+    emphasize(name, 1.55);
+    brand->addWidget(name, 1);
+    navigation->addLayout(brand);
+    navigation->addSpacing(27);
 
-    m_accounts = new QTreeWidget(accountsPage);
+    auto *pages = new QStackedWidget(this);
+    auto *buttons = new QButtonGroup(sidebar);
+    auto addSection = [&](const QString &title, Symbol symbol) {
+        auto *button = new QPushButton(icon(symbol), title, sidebar);
+        button->setCheckable(true);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setIconSize({19, 19});
+        button->setProperty("nav", true);
+        buttons->addButton(button, buttons->buttons().size());
+        navigation->addWidget(button);
+    };
+    addSection(QStringLiteral("Accounts"), Symbol::Account);
+    addSection(QStringLiteral("Notifications"), Symbol::Bell);
+    addSection(QStringLiteral("Status"), Symbol::Activity);
+    buttons->button(0)->setChecked(true);
+    navigation->addStretch();
+    m_networkState = label({}, sidebar);
+    m_networkState->setObjectName(QStringLiteral("networkState"));
+    m_networkState->setContentsMargins(15, 0, 0, 0);
+    navigation->addWidget(m_networkState);
+
+    pages->addWidget(scrollable(buildAccountsPage()));
+    pages->addWidget(scrollable(buildNotificationsPage()));
+    pages->addWidget(scrollable(buildStatusPage()));
+    root->addWidget(sidebar);
+    root->addWidget(pages, 1);
+    connect(buttons, &QButtonGroup::idToggled, pages, [pages](int index, bool checked) {
+        if (checked)
+            pages->setCurrentIndex(index);
+    });
+
+    for (int direction : {-1, 1}) {
+        auto *cycle = new QAction(this);
+        cycle->setShortcuts(direction == 1 ? QKeySequence::NextChild : QKeySequence::PreviousChild);
+        connect(cycle, &QAction::triggered, this, [buttons, pages, direction] {
+            const int count = pages->count();
+            auto *button = buttons->button((pages->currentIndex() + count + direction) % count);
+            button->setFocus(Qt::ShortcutFocusReason);
+            button->click();
+        });
+        addAction(cycle);
+    }
+    updateIntervalHint();
+    updateAccountButtons();
+}
+
+QWidget *SettingsWindow::buildAccountsPage()
+{
+    auto *page = new QWidget;
+    m_addAccount = actionButton(QStringLiteral("addAccountButton"), QStringLiteral("Add Account..."),
+                                Symbol::Add, page);
+    auto *layout = pageLayout(page, QStringLiteral("Accounts"),
+                              QStringLiteral("Each Gmail account syncs independently."), m_addAccount);
+    m_accountMessage = label({}, page);
+    m_accountMessage->setObjectName(QStringLiteral("accountMessage"));
+    m_accountMessage->hide();
+    layout->addWidget(m_accountMessage);
+
+    m_emptyAccounts = new QWidget(page);
+    m_emptyAccounts->setObjectName(QStringLiteral("emptyAccounts"));
+    auto *empty = new QVBoxLayout(m_emptyAccounts);
+    empty->setSpacing(8);
+    empty->addStretch();
+    empty->addWidget(symbolLabel(Symbol::Mail, page, 48, SettingsStyle::accent), 0, Qt::AlignHCenter);
+    auto *title = label(QStringLiteral("No accounts yet"), page);
+    emphasize(title, 1.2);
+    empty->addWidget(title, 0, Qt::AlignHCenter);
+    auto *hint = label(QStringLiteral("Add a Gmail account to get desktop notifications."), page, true);
+    hint->setAlignment(Qt::AlignCenter);
+    empty->addWidget(hint);
+    empty->addStretch();
+    layout->addWidget(m_emptyAccounts, 1);
+
+    m_accounts = new QTreeWidget(page);
     m_accounts->setObjectName(QStringLiteral("accountsTree"));
-    m_accounts->setColumnCount(2);
-    m_accounts->setHeaderLabels(
-        {QStringLiteral("Account"), QStringLiteral("Last synchronization")});
+    m_accounts->setAccessibleName(QStringLiteral("Gmail accounts"));
+    m_accounts->setHeaderLabels({QStringLiteral("Account"), QStringLiteral("Last synchronization")});
+    m_accounts->setHeaderHidden(true);
     m_accounts->setRootIsDecorated(false);
-    m_accounts->setAlternatingRowColors(true);
+    m_accounts->setUniformRowHeights(true);
+    m_accounts->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
+    m_accounts->setMouseTracking(true);
     m_accounts->setSelectionMode(QAbstractItemView::SingleSelection);
     m_accounts->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_accounts->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_accounts->header()->setStretchLastSection(false);
     m_accounts->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    m_accounts->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    accountsLayout->addWidget(m_accounts, 1);
+    m_accounts->header()->setSectionResizeMode(1, QHeaderView::Fixed);
+    m_accounts->setColumnWidth(1, 174);
+    m_accounts->setItemDelegate(new AccountDelegate(m_accounts));
+    m_accounts->hide();
+    layout->addWidget(m_accounts, 1);
 
-    auto *accountButtons = new QHBoxLayout;
-    m_addAccount = new QPushButton(QStringLiteral("Add Account..."), accountsPage);
-    m_addAccount->setObjectName(QStringLiteral("addAccountButton"));
-    m_reauthorize = new QPushButton(QStringLiteral("Reauthorize..."), accountsPage);
+    auto *actions = new QHBoxLayout;
+    actions->setSpacing(6);
+    m_reauthorize = new QPushButton(icon(Symbol::Refresh, SettingsStyle::text),
+                                    QStringLiteral("Reauthorize..."), page);
     m_reauthorize->setObjectName(QStringLiteral("reauthorizeButton"));
-    m_removeAccount = new QPushButton(QStringLiteral("Remove..."), accountsPage);
+    m_removeAccount = new QPushButton(icon(Symbol::Trash, SettingsStyle::danger),
+                                      QStringLiteral("Remove..."), page);
     m_removeAccount->setObjectName(QStringLiteral("removeAccountButton"));
-    accountButtons->addWidget(m_addAccount);
-    accountButtons->addWidget(m_reauthorize);
-    accountButtons->addWidget(m_removeAccount);
-    accountButtons->addStretch();
-    accountsLayout->addLayout(accountButtons);
+    m_removeAccount->setProperty("destructive", true);
+    for (auto *button : {m_reauthorize, m_removeAccount}) {
+        button->setCursor(Qt::PointingHandCursor);
+        button->hide();
+        actions->addWidget(button);
+    }
+    actions->addStretch();
+    layout->addLayout(actions);
+    layout->addStretch();
 
-    m_accountMessage = new QLabel(accountsPage);
-    m_accountMessage->setObjectName(QStringLiteral("accountMessage"));
-    m_accountMessage->setWordWrap(true);
-    m_accountMessage->hide();
-    accountsLayout->addWidget(m_accountMessage);
-
-    auto *privacyNotice = new QLabel(
-        QStringLiteral("Gmail access is read-only. For more, check the "
-                       "<a href=\"https://kodejeet.github.io/khat/privacy.html\">Privacy Policy</a>."),
-        accountsPage);
-    privacyNotice->setObjectName(QStringLiteral("privacyNotice"));
-    privacyNotice->setWordWrap(true);
-    privacyNotice->setTextFormat(Qt::RichText);
-    privacyNotice->setOpenExternalLinks(false);
-    accountsLayout->addWidget(privacyNotice);
-    connect(privacyNotice, &QLabel::linkActivated, this,
+    auto *privacyRow = new QHBoxLayout;
+    privacyRow->setSpacing(7);
+    privacyRow->addWidget(symbolLabel(Symbol::Lock, page, 16));
+    auto *privacy = label(
+        QStringLiteral("Gmail access is read-only. &nbsp; "
+                       "<a href=\"https://kodejeet.github.io/khat/privacy.html\">Privacy Policy</a>"),
+        page, true);
+    privacy->setObjectName(QStringLiteral("privacyNotice"));
+    privacy->setTextFormat(Qt::RichText);
+    privacy->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+    privacy->setOpenExternalLinks(false);
+    privacyRow->addWidget(privacy, 1);
+    layout->addLayout(privacyRow);
+    connect(privacy, &QLabel::linkActivated, this,
             [](const QString &url) { openDesktopUrl(QUrl(url)); });
 
-    connect(m_addAccount, &QPushButton::clicked, this,
-            &SettingsWindow::addAccountRequested);
+    connect(m_addAccount, &QPushButton::clicked, this, &SettingsWindow::addAccountRequested);
     connect(m_reauthorize, &QPushButton::clicked, this, [this] {
         const QString id = selectedAccountId();
-        if (!id.isEmpty()) {
+        if (!id.isEmpty())
             emit reauthorizeAccountRequested(id);
-        }
     });
-    connect(m_removeAccount, &QPushButton::clicked, this,
-            &SettingsWindow::removeSelectedAccount);
-    connect(m_accounts, &QTreeWidget::itemSelectionChanged, this,
-            &SettingsWindow::updateAccountButtons);
+    connect(m_removeAccount, &QPushButton::clicked, this, &SettingsWindow::removeSelectedAccount);
+    connect(m_accounts, &QTreeWidget::itemSelectionChanged, this, &SettingsWindow::updateAccountButtons);
+    return page;
+}
 
-    tabs->addTab(accountsPage, QStringLiteral("Accounts"));
+QWidget *SettingsWindow::buildNotificationsPage()
+{
+    auto *page = new QWidget;
+    auto *layout = pageLayout(page, QStringLiteral("Notifications"),
+                              QStringLiteral("Changes are saved automatically."));
+    auto *group = groupLayout(layout);
 
-    auto *notificationsPage = new QWidget(tabs);
-    auto *notificationsLayout = new QVBoxLayout(notificationsPage);
-    auto *notificationsForm = new QFormLayout;
+    auto addSwitch = [&](const QString &name, Symbol symbol, const QString &title,
+                         const QString &description) {
+        auto *row = groupRow(group, symbol);
+        auto *copy = new QVBoxLayout;
+        copy->setSpacing(3);
+        auto *heading = label(title, page);
+        emphasize(heading);
+        copy->addWidget(heading);
+        copy->addWidget(label(description, page, true));
+        row->addLayout(copy, 1);
+        auto *control = new SettingsStyle::Switch(title, page);
+        control->setObjectName(name);
+        control->setAccessibleDescription(description);
+        heading->setBuddy(control);
+        row->addWidget(control);
+        connect(control, &QCheckBox::toggled, this, &SettingsWindow::saveNotificationSettings);
+        return control;
+    };
+    m_notificationsEnabled = addSwitch(
+        QStringLiteral("notificationsEnabledCheck"), Symbol::Bell,
+        QStringLiteral("Desktop notifications"), QStringLiteral("Show alerts for new mail."));
+    m_showPreview = addSwitch(
+        QStringLiteral("showPreviewCheck"), Symbol::Mail,
+        QStringLiteral("Message preview"), QStringLiteral("Show a snippet of each message."));
+    m_includeUpdates = addSwitch(
+        QStringLiteral("includeUpdatesCheck"), Symbol::Activity,
+        QStringLiteral("Updates category"), QStringLiteral("Include Gmail’s Updates tab."));
 
-    m_notificationsEnabled =
-        new QCheckBox(QStringLiteral("Show desktop notifications"), notificationsPage);
-    m_notificationsEnabled->setObjectName(QStringLiteral("notificationsEnabledCheck"));
-    notificationsForm->addRow(QStringLiteral("Notifications"), m_notificationsEnabled);
-
-    m_pollInterval = new QSpinBox(notificationsPage);
+    auto *intervalRow = groupRow(group, Symbol::Clock);
+    auto *copy = new QVBoxLayout;
+    copy->setSpacing(3);
+    auto *intervalTitle = label(QStringLiteral("Check interval"), page);
+    emphasize(intervalTitle);
+    copy->addWidget(intervalTitle);
+    m_intervalHint = label({}, page, true);
+    m_intervalHint->setObjectName(QStringLiteral("intervalHint"));
+    copy->addWidget(m_intervalHint);
+    intervalRow->addLayout(copy, 1);
+    m_pollInterval = new QSpinBox(page);
     m_pollInterval->setObjectName(QStringLiteral("pollIntervalSpin"));
+    m_pollInterval->setAccessibleName(intervalTitle->text());
     m_pollInterval->setRange(kMinPollIntervalMinutes, kMaxPollIntervalMinutes);
     m_pollInterval->setSuffix(QStringLiteral(" min"));
     m_pollInterval->setKeyboardTracking(false);
-    m_intervalHint = new QLabel(notificationsPage);
-    m_intervalHint->setObjectName(QStringLiteral("intervalHint"));
-    auto *intervalRow = new QHBoxLayout;
-    intervalRow->addWidget(m_pollInterval);
-    intervalRow->addWidget(m_intervalHint);
-    intervalRow->addStretch();
-    notificationsForm->addRow(QStringLiteral("Check every"), intervalRow);
+    m_pollInterval->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    m_pollInterval->setAlignment(Qt::AlignCenter);
+    m_pollInterval->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Minimum);
+    intervalTitle->setBuddy(m_pollInterval);
+    auto *stepper = new QHBoxLayout;
+    stepper->setSpacing(0);
+    auto stepButton = [&](const QString &symbol, const QString &description) {
+        auto *button = new QPushButton(symbol, page);
+        button->setAccessibleName(description);
+        button->setAutoRepeat(true);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setFixedWidth(34);
+        button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Minimum);
+        return button;
+    };
+    m_decrease = stepButton(QStringLiteral("−"), QStringLiteral("Decrease interval"));
+    m_decrease->setObjectName(QStringLiteral("decreaseInterval"));
+    m_increase = stepButton(QStringLiteral("+"), QStringLiteral("Increase interval"));
+    m_increase->setObjectName(QStringLiteral("increaseInterval"));
+    connect(m_decrease, &QPushButton::clicked, m_pollInterval, &QSpinBox::stepDown);
+    connect(m_increase, &QPushButton::clicked, m_pollInterval, &QSpinBox::stepUp);
+    stepper->addWidget(m_decrease);
+    stepper->addWidget(m_pollInterval);
+    stepper->addWidget(m_increase);
+    QWidget::setTabOrder(m_decrease, m_pollInterval);
+    QWidget::setTabOrder(m_pollInterval, m_increase);
+    intervalRow->addLayout(stepper);
 
-    m_includeUpdates = new QCheckBox(
-        QStringLiteral("Include the Updates category"), notificationsPage);
-    m_includeUpdates->setObjectName(QStringLiteral("includeUpdatesCheck"));
-    notificationsForm->addRow(QStringLiteral("Categories"), m_includeUpdates);
-
-    m_showPreview = new QCheckBox(
-        QStringLiteral("Show a short message preview"), notificationsPage);
-    m_showPreview->setObjectName(QStringLiteral("showPreviewCheck"));
-    notificationsForm->addRow(QStringLiteral("Preview"), m_showPreview);
-
-    notificationsLayout->addLayout(notificationsForm);
-    auto *notificationsHint = new QLabel(
-        QStringLiteral("Changes are saved automatically."), notificationsPage);
-    notificationsHint->setWordWrap(true);
-    notificationsLayout->addWidget(notificationsHint);
-    notificationsLayout->addStretch();
-
-    m_settingsError = new QLabel(notificationsPage);
+    m_settingsError = label({}, page);
     m_settingsError->setObjectName(QStringLiteral("settingsError"));
-    m_settingsError->setTextFormat(Qt::PlainText);
-    m_settingsError->setWordWrap(true);
     m_settingsError->hide();
-    notificationsLayout->addWidget(m_settingsError);
+    layout->addWidget(m_settingsError);
+    layout->addStretch();
+    connect(m_pollInterval, &QSpinBox::valueChanged, this, &SettingsWindow::saveNotificationSettings);
+    connect(m_pollInterval, &QSpinBox::valueChanged, this, &SettingsWindow::updateIntervalHint);
+    return page;
+}
 
-    connect(m_notificationsEnabled, &QCheckBox::toggled, this,
-            &SettingsWindow::saveNotificationSettings);
-    connect(m_pollInterval, &QSpinBox::valueChanged, this,
-            &SettingsWindow::saveNotificationSettings);
-    connect(m_includeUpdates, &QCheckBox::toggled, this,
-            &SettingsWindow::saveNotificationSettings);
-    connect(m_showPreview, &QCheckBox::toggled, this,
-            &SettingsWindow::saveNotificationSettings);
-    connect(m_pollInterval, &QSpinBox::valueChanged, this,
-            &SettingsWindow::updateIntervalHint);
-
-    tabs->addTab(notificationsPage, QStringLiteral("Notifications"));
-
-    auto *statusPage = new QWidget(tabs);
-    auto *statusLayout = new QVBoxLayout(statusPage);
-    auto *statusForm = new QFormLayout;
-
-    m_lastSync = new QLabel(statusPage);
-    m_lastSync->setObjectName(QStringLiteral("lastSyncValue"));
-    statusForm->addRow(QStringLiteral("Last successful sync:"), m_lastSync);
-
-    m_nextCheck = new QLabel(statusPage);
-    m_nextCheck->setObjectName(QStringLiteral("nextCheckValue"));
-    statusForm->addRow(QStringLiteral("Next scheduled check:"), m_nextCheck);
-
-    m_connection = new QLabel(statusPage);
-    m_connection->setObjectName(QStringLiteral("connectionValue"));
-    statusForm->addRow(QStringLiteral("Connection:"), m_connection);
-
-    m_lastError = new QLabel(statusPage);
-    m_lastError->setObjectName(QStringLiteral("lastErrorValue"));
-    m_lastError->setWordWrap(true);
-    m_lastError->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    statusForm->addRow(QStringLiteral("Last error:"), m_lastError);
-
-    statusLayout->addLayout(statusForm);
-    auto *statusButtons = new QHBoxLayout;
-    m_checkNow = new QPushButton(QStringLiteral("Check now"), statusPage);
-    m_checkNow->setObjectName(QStringLiteral("checkNowButton"));
-    statusButtons->addWidget(m_checkNow);
-    statusButtons->addStretch();
-    statusLayout->addLayout(statusButtons);
-
-    statusLayout->addStretch();
-
+QWidget *SettingsWindow::buildStatusPage()
+{
+    auto *page = new QWidget;
+    m_checkNow = actionButton(QStringLiteral("checkNowButton"), QStringLiteral("Check now"),
+                              Symbol::Refresh, page);
+    auto *layout = pageLayout(page, QStringLiteral("Status"),
+                              QStringLiteral("Connection and sync activity across all accounts."), m_checkNow);
+    auto *group = groupLayout(layout);
+    auto addValue = [&](const QString &name, Symbol symbol, const QString &title) {
+        auto *row = groupRow(group, symbol);
+        auto *key = label(title, page, true);
+        key->setMinimumHeight(30);
+        auto *value = label({}, page);
+        value->setObjectName(name);
+        value->setAccessibleName(title);
+        value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        value->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        row->addWidget(key, 2);
+        row->addWidget(value, 3);
+        return value;
+    };
+    m_connection = addValue(QStringLiteral("connectionValue"), Symbol::Activity,
+                             QStringLiteral("Connection"));
+    m_lastSync = addValue(QStringLiteral("lastSyncValue"), Symbol::Check,
+                           QStringLiteral("Last successful sync"));
+    m_nextCheck = addValue(QStringLiteral("nextCheckValue"), Symbol::Clock,
+                            QStringLiteral("Next scheduled check"));
+    m_lastError = addValue(QStringLiteral("lastErrorValue"), Symbol::Alert,
+                            QStringLiteral("Last error"));
+    layout->addStretch();
     connect(m_checkNow, &QPushButton::clicked, this, &SettingsWindow::checkNow);
-    tabs->addTab(statusPage, QStringLiteral("Status"));
-
-    updateIntervalHint();
-    updateAccountButtons();
+    return page;
 }
 
 void SettingsWindow::setRemovalConfirmation(
@@ -286,9 +504,12 @@ void SettingsWindow::setAccountMessage(const QString &message, bool error)
         return;
     }
     m_accountMessage->setText(message);
-    QFont font = m_accountMessage->font();
-    font.setBold(error);
-    m_accountMessage->setFont(font);
+    if (!message.isEmpty()) {
+        QFont font = m_accountMessage->font();
+        font.setBold(error);
+        m_accountMessage->setFont(font);
+        setTextColor(m_accountMessage, error ? SettingsStyle::danger : SettingsStyle::accent);
+    }
     m_accountMessage->setVisible(!message.isEmpty());
 }
 
@@ -356,43 +577,57 @@ void SettingsWindow::populateAccounts()
 
     QTreeWidgetItem *selectedItem = nullptr;
     for (const AccountConfig &account : m_remoteConfig.accounts) {
-        QString label = account.displayName.isEmpty() ? account.email
-                                                     : account.displayName;
-        if (!account.displayName.isEmpty() && account.displayName != account.email) {
-            label += QStringLiteral(" <%1>").arg(account.email);
-        }
-        if (!account.enabled) {
-            label.prepend(QStringLiteral("[disabled] "));
-        }
-
+        const QString name = account.displayName.simplified();
+        const bool hasName = !name.isEmpty() && name != account.email;
         auto *item = new QTreeWidgetItem(m_accounts);
+        const QString label = hasName ? QStringLiteral("%1 <%2>").arg(name, account.email)
+                                      : account.email;
         item->setText(0, label);
         item->setData(0, Qt::UserRole, account.id);
-        item->setToolTip(0, account.email);
+        item->setData(0, AccountDelegate::Title, hasName ? name : account.email);
+        item->setData(0, AccountDelegate::Detail, hasName ? account.email : QString());
+        item->setToolTip(0, QStringLiteral("<qt>%1</qt>").arg(label.toHtmlEscaped()));
 
+        const auto state = states.value(account.id);
+        const auto error = state.value("error").toString();
+        const auto last = state.value("last").toInteger();
         QString status = QStringLiteral("Not synced yet");
+        QString detail;
+        QRgb color = SettingsStyle::muted;
         if (!account.enabled) {
             status = QStringLiteral("Disabled");
-        } else if (states.contains(account.id)) {
-            const auto state = states.value(account.id);
-            const auto error = state.value("error").toString();
-            const auto last = state.value("last").toInteger();
-            if (!error.isEmpty()) {
-                status = QStringLiteral("Error: %1").arg(error.simplified().left(80));
-                item->setToolTip(1, error);
-            } else if (last > 0) {
-                status = QStringLiteral("Synced %1").arg(formatEpoch(last));
-            } else if (state.value("baseline").toBool()) {
-                status = QStringLiteral("Baseline ready");
-            }
+        } else if (!error.isEmpty()) {
+            status = QStringLiteral("Error");
+            detail = error.simplified();
+            color = SettingsStyle::danger;
+        } else if (last > 0) {
+            status = QStringLiteral("Synced");
+            detail = formatEpoch(last);
+            color = SettingsStyle::accent;
+        } else if (state.value("baseline").toBool()) {
+            status = QStringLiteral("Baseline ready");
         }
-        item->setText(1, status);
+        item->setText(1, detail.isEmpty() ? status : status + ' ' + detail);
+        item->setData(1, AccountDelegate::Title, status);
+        item->setData(1, AccountDelegate::Detail, detail);
+        item->setForeground(1, QColor(color));
+        item->setToolTip(1, QStringLiteral("<qt>%1</qt>").arg(item->text(1).toHtmlEscaped()));
         if (account.id == previousId) {
             selectedItem = item;
         }
     }
 
-    if (!selectedItem && m_accounts->topLevelItemCount() > 0) {
+    const int count = m_accounts->topLevelItemCount();
+    m_emptyAccounts->setVisible(count == 0);
+    m_accounts->setVisible(count > 0);
+    m_reauthorize->setVisible(count > 0);
+    m_removeAccount->setVisible(count > 0);
+    if (count > 0) {
+        const int height = m_accounts->sizeHintForRow(0);
+        m_accounts->setMinimumHeight(height);
+        m_accounts->setMaximumHeight(height * count);
+    }
+    if (!selectedItem && count > 0) {
         selectedItem = m_accounts->topLevelItem(0);
     }
     if (selectedItem) {
@@ -419,6 +654,11 @@ void SettingsWindow::refreshStatus()
     m_lastSync->setText(lastSuccess > 0 ? formatEpoch(lastSuccess)
                                         : QStringLiteral("Never"));
     auto connection = m_snapshot.value("connection").toString(QStringLiteral("Unknown"));
+    const QRgb connectionColor = connection == "Online" ? SettingsStyle::accent
+                               : connection == "Offline" ? SettingsStyle::danger
+                                                         : SettingsStyle::muted;
+    m_networkState->setText(QStringLiteral("●  ") + connection);
+    setTextColor(m_networkState, connectionColor);
     const auto push = m_snapshot.value("push").toString();
     if (!push.isEmpty())
         connection += QStringLiteral(" · Pub/Sub · ") + push;
@@ -435,9 +675,13 @@ void SettingsWindow::refreshStatus()
         m_nextCheck->setText(QStringLiteral("Deferred until online"));
     else
         m_nextCheck->setText(QStringLiteral("Not scheduled"));
+    m_checkNow->setText(checking ? QStringLiteral("Checking…") : QStringLiteral("Check now"));
     m_checkNow->setEnabled(running && !checking && online);
 
+    setTextColor(m_lastError, lastError.isEmpty() ? SettingsStyle::text : SettingsStyle::danger);
     m_lastError->setText(lastError.isEmpty() ? QStringLiteral("None") : lastError.left(500));
+    m_lastError->setToolTip(lastError.isEmpty() ? QString() :
+                            QStringLiteral("<qt>%1</qt>").arg(m_lastError->text().toHtmlEscaped()));
 }
 
 void SettingsWindow::updateAccountButtons()
@@ -470,8 +714,10 @@ void SettingsWindow::saveNotificationSettings()
 void SettingsWindow::updateIntervalHint()
 {
     if (m_intervalHint && m_pollInterval) {
+        m_decrease->setEnabled(m_pollInterval->value() > kMinPollIntervalMinutes);
+        m_increase->setEnabled(m_pollInterval->value() < kMaxPollIntervalMinutes);
         m_intervalHint->setText(
-            QStringLiteral("(%1)").arg(intervalDescription(m_pollInterval->value())));
+            QStringLiteral("Every %1").arg(intervalDescription(m_pollInterval->value())));
     }
 }
 
@@ -516,13 +762,19 @@ void SettingsWindow::removeSelectedAccount()
     if (m_confirmRemoval) {
         confirmed = m_confirmRemoval(label);
     } else {
-        confirmed = QMessageBox::question(
-                       this, QStringLiteral("Remove account"),
-                       QStringLiteral("Remove %1? Its local synchronization history will "
-                                      "also be deleted.")
-                           .arg(label),
-                       QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
-            == QMessageBox::Yes;
+        QMessageBox dialog(this);
+        dialog.setPalette(palette());
+        dialog.setWindowTitle(QStringLiteral("Remove account"));
+        dialog.setTextFormat(Qt::PlainText);
+        dialog.setText(QStringLiteral("Remove %1?").arg(label));
+        dialog.setInformativeText(QStringLiteral("This also deletes its local sync history."));
+        auto *remove = new QPushButton(QStringLiteral("Remove"));
+        remove->setProperty("destructive", true);
+        dialog.addButton(remove, QMessageBox::DestructiveRole);
+        dialog.addButton(QMessageBox::Cancel)->setIcon(QIcon());
+        dialog.setDefaultButton(QMessageBox::Cancel);
+        dialog.exec();
+        confirmed = dialog.clickedButton() == remove;
     }
     if (!confirmed)
         return;

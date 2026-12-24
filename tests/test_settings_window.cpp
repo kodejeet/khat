@@ -3,14 +3,19 @@
 #include "ui/SettingsWindow.h"
 
 #include <QAction>
+#include <QButtonGroup>
 #include <QCheckBox>
+#include <QJsonArray>
 #include <QKeySequence>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPersistentModelIndex>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QtTest>
 
@@ -19,6 +24,9 @@ class TestSettingsWindow : public QObject
     Q_OBJECT
 
 private slots:
+    void darkNavigationAndControls();
+    void accountListTransitions();
+    void removalDialogCancelsByDefault();
     void notificationsPersist();
     void accountSignalsAndRemoval();
     void authorizationBusyAndMessages();
@@ -40,6 +48,134 @@ static void bindWindow(SettingsWindow &window, AppController &controller)
     QObject::connect(&controller, &AppController::settingsChanged, &window, [&] {
         QVERIFY(window.applySnapshot(controller.settingsSnapshot()));
     });
+}
+
+void TestSettingsWindow::darkNavigationAndControls()
+{
+    SettingsWindow window;
+    window.resize(window.minimumSize());
+    auto config = defaultAppConfig();
+    config.notifications.pollIntervalMinutes = kMinPollIntervalMinutes;
+    QJsonObject snapshot{{"version", 1}, {"config", appConfigToJson(config)},
+                         {"connection", "Online"}, {"running", true}};
+    QVERIFY(window.applySnapshot(snapshot));
+    auto *pages = window.findChild<QStackedWidget *>();
+    auto *nav = window.findChild<QButtonGroup *>();
+    auto *toggle = window.findChild<QCheckBox *>("notificationsEnabledCheck");
+    auto *interval = window.findChild<QSpinBox *>("pollIntervalSpin");
+    auto *decrease = window.findChild<QPushButton *>("decreaseInterval");
+    auto *increase = window.findChild<QPushButton *>("increaseInterval");
+    auto *check = window.findChild<QPushButton *>("checkNowButton");
+    QVERIFY(pages && nav && toggle && interval && decrease && increase && check);
+    QSignalSpy commands(&window, &SettingsWindow::commandRequested);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowActive(&window));
+    QCOMPARE(pages->count(), 3);
+    QCOMPARE(pages->currentIndex(), 0);
+    for (int i = 0; i < pages->count(); ++i) {
+        QTest::mouseClick(nav->button(i), Qt::LeftButton);
+        QCOMPARE(pages->currentIndex(), i);
+        const QImage image = window.grab().toImage();
+        QVERIFY(image.pixelColor(2, 2).lightness() < 64);
+        QVERIFY(image.pixelColor(image.width() - 3, 2).lightness() < 64);
+    }
+    QTest::keyClick(&window, Qt::Key_Tab, Qt::ControlModifier);
+    QCOMPARE(pages->currentIndex(), 0);
+    QTest::keyClick(&window, Qt::Key_Tab, Qt::ControlModifier);
+    QCOMPARE(pages->currentIndex(), 1);
+    QCOMPARE(window.focusWidget(), nav->button(1));
+    QVERIFY(toggle->isVisible());
+    QVERIFY(!toggle->accessibleName().isEmpty());
+    QVERIFY(!decrease->isEnabled());
+    QVERIFY(increase->isEnabled());
+    QCOMPARE(commands.count(), 0);
+    QTest::mouseClick(toggle, Qt::LeftButton);
+    QVERIFY(!toggle->isChecked());
+    QTest::keyClick(toggle, Qt::Key_Space);
+    QVERIFY(toggle->isChecked());
+    QTest::mouseClick(increase, Qt::LeftButton);
+    QCOMPARE(interval->value(), kMinPollIntervalMinutes + 1);
+    QTest::mouseClick(decrease, Qt::LeftButton);
+    QCOMPARE(interval->value(), kMinPollIntervalMinutes);
+    QCOMPARE(commands.count(), 4);
+    config.notifications.pollIntervalMinutes = kMaxPollIntervalMinutes;
+    snapshot["config"] = appConfigToJson(config);
+    QVERIFY(window.applySnapshot(snapshot));
+    QVERIFY(!increase->isEnabled());
+    QVERIFY(decrease->isEnabled());
+    QCOMPARE(commands.count(), 4);
+
+    QTest::keyClick(&window, Qt::Key_Tab, Qt::ControlModifier);
+    QVERIFY(check->isVisible());
+    QTest::mouseClick(check, Qt::LeftButton);
+    QCOMPARE(commands.count(), 5);
+    QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "check");
+    snapshot["checking"] = true;
+    QVERIFY(window.applySnapshot(snapshot));
+    QVERIFY(!check->isEnabled());
+    QTest::keyClick(&window, Qt::Key_Backtab, Qt::ControlModifier | Qt::ShiftModifier);
+    QCOMPARE(pages->currentIndex(), 1);
+}
+
+void TestSettingsWindow::accountListTransitions()
+{
+    SettingsWindow window;
+    auto config = defaultAppConfig();
+    QJsonObject snapshot{{"version", 1}, {"config", appConfigToJson(config)}};
+    QVERIFY(window.applySnapshot(snapshot));
+    window.show();
+    auto *empty = window.findChild<QWidget *>("emptyAccounts");
+    auto *tree = window.findChild<QTreeWidget *>("accountsTree");
+    auto *remove = window.findChild<QPushButton *>("removeAccountButton");
+    QVERIFY(empty && tree && remove);
+    QVERIFY(empty->isVisible());
+    QVERIFY(!tree->isVisible());
+    QVERIFY(!remove->isVisible());
+
+    config.accounts = {AccountConfig{"a", "a@example.com", "Alex", false},
+                       AccountConfig{"b", "b@example.com", "Sam", true}};
+    snapshot["config"] = appConfigToJson(config);
+    QVERIFY(window.applySnapshot(snapshot));
+    QVERIFY(tree->isVisible());
+    QVERIFY(!empty->isVisible());
+    QVERIFY(remove->isVisible());
+    QCOMPARE(tree->topLevelItem(0)->text(1), "Disabled");
+    tree->setCurrentItem(tree->topLevelItem(1));
+    snapshot["states"] = QJsonArray{QJsonObject{{"id", "b"}, {"error", "<b>failed</b>"}}};
+    QVERIFY(window.applySnapshot(snapshot));
+    QCOMPARE(tree->currentItem()->data(0, Qt::UserRole).toString(), "b");
+    QVERIFY(tree->currentItem()->toolTip(1).contains("&lt;b&gt;failed&lt;/b&gt;"));
+
+    snapshot["config"] = appConfigToJson(defaultAppConfig());
+    QVERIFY(window.applySnapshot(snapshot));
+    QVERIFY(empty->isVisible());
+    QVERIFY(!tree->isVisible());
+    QVERIFY(!remove->isVisible());
+}
+
+void TestSettingsWindow::removalDialogCancelsByDefault()
+{
+    SettingsWindow window;
+    auto config = defaultAppConfig();
+    config.accounts = {AccountConfig{"a", "a@example.com", "Alex", true}};
+    QVERIFY(window.applySnapshot({{"version", 1}, {"config", appConfigToJson(config)}}));
+    window.show();
+    QSignalSpy commands(&window, &SettingsWindow::commandRequested);
+    auto *remove = window.findChild<QPushButton *>("removeAccountButton");
+    QVERIFY(remove);
+    bool safeDefault = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto *box = window.findChild<QMessageBox *>();
+        if (box) {
+            safeDefault = box->defaultButton() == box->button(QMessageBox::Cancel)
+                && box->palette().color(QPalette::Window).lightness() < 64
+                && box->textFormat() == Qt::PlainText;
+            box->reject();
+        }
+    });
+    remove->click();
+    QVERIFY(safeDefault);
+    QCOMPARE(commands.count(), 0);
 }
 
 void TestSettingsWindow::notificationsPersist()
