@@ -42,8 +42,9 @@ int main(int argc, char **argv)
     QFont base = app.font();
     if (base.pointSizeF() > 0 && base.pointSizeF() < 10.5) {
         base.setPointSizeF(10.5);
-        app.setFont(base);
     }
+    SettingsStyle::applyCleanFont(base);
+    app.setFont(base);
     app.setApplicationName(QStringLiteral("khat-settings"));
     app.setApplicationDisplayName(QStringLiteral("khat-settings"));
     // Keep the desktop entry so GNOME associates the window with its launcher.

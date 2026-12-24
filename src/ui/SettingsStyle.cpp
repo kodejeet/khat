@@ -1,9 +1,405 @@
 #include "ui/SettingsStyle.h"
 
+#include <QEnterEvent>
 #include <QPainter>
 #include <QPainterPath>
 
+#include <cmath>
+
 namespace SettingsStyle {
+namespace {
+QColor neutralFocus(int alpha = 108)
+{
+    return QColor(232, 228, 219, alpha);
+}
+
+QRectF clippedStepRect(const QRectF &bounds, bool left)
+{
+    return left ? bounds.adjusted(0.0, 0.0, 12.0, 0.0)
+                : bounds.adjusted(-12.0, 0.0, 0.0, 0.0);
+}
+
+void fillInnerEdgeStrip(QPainter &painter, const QPainterPath &outerPath, qreal dy, const QColor &color)
+{
+    if (color.alpha() <= 0)
+        return;
+    const QPainterPath strip = outerPath.subtracted(outerPath.translated(0.0, dy));
+    painter.fillPath(strip, color);
+}
+} // namespace
+
+qreal deviceScale(const QPaintDevice *device)
+{
+    return device ? qMax<qreal>(1.0, device->devicePixelRatioF()) : 1.0;
+}
+
+qreal snapPx(qreal value, qreal dpr)
+{
+    return std::round(value * dpr) / dpr;
+}
+
+QRectF snapRect(const QRectF &rect, qreal dpr)
+{
+    const qreal left = std::round(rect.left() * dpr) / dpr;
+    const qreal top = std::round(rect.top() * dpr) / dpr;
+    const qreal right = std::round(rect.right() * dpr) / dpr;
+    const qreal bottom = std::round(rect.bottom() * dpr) / dpr;
+    return QRectF(left, top, qMax<qreal>(0.0, right - left), qMax<qreal>(0.0, bottom - top));
+}
+
+QPainterPath continuousRoundedRect(const QRectF &rect, qreal radius)
+{
+    QPainterPath path;
+    if (rect.isEmpty())
+        return path;
+
+    const qreal w = rect.width();
+    const qreal h = rect.height();
+    const qreal maxR = qMin(w, h) * 0.5;
+    const qreal r = qBound<qreal>(0.0, radius, maxR);
+    if (r <= 0.0) {
+        path.addRect(rect);
+        return path;
+    }
+    // Use true semicircular arcs for pills and circles.
+    if (r >= maxR * 0.84) {
+        path.addRoundedRect(rect, r, r);
+        return path;
+    }
+
+    // Subtle Apple-style symmetric continuous corner (exact 0/90 deg tangents,
+    // n ~= 2.8 superellipse shoulder — zero pinch or curvature kink).
+    const qreal s = qMin(r * 1.18, maxR);
+    const qreal c = s * 0.36;
+    const qreal l = rect.left();
+    const qreal t = rect.top();
+    const qreal ri = rect.right();
+    const qreal b = rect.bottom();
+
+    path.moveTo(l + s, t);
+    // Top-right corner
+    path.lineTo(ri - s, t);
+    path.cubicTo(ri - c, t, ri, t + c, ri, t + s);
+    // Bottom-right corner
+    path.lineTo(ri, b - s);
+    path.cubicTo(ri, b - c, ri - c, b, ri - s, b);
+    // Bottom-left corner
+    path.lineTo(l + s, b);
+    path.cubicTo(l + c, b, l, b - c, l, b - s);
+    // Top-left corner
+    path.lineTo(l, t + s);
+    path.cubicTo(l, t + c, l + c, t, l + s, t);
+    path.closeSubpath();
+    return path;
+}
+
+void paintSurface(QPainter &painter, const QRectF &rawBounds, qreal radius, const SurfaceSpec &spec)
+{
+    if (rawBounds.isEmpty())
+        return;
+
+    const qreal dpr = deviceScale(painter.device());
+    const qreal px = 1.0 / dpr;
+    const QRectF bounds = snapRect(rawBounds, dpr);
+    if (bounds.isEmpty())
+        return;
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    // 1. Soft 3-pass ambient + contact shadow (no hard band edge).
+    if (!spec.recessed && spec.shadowAlpha > 0) {
+        painter.setPen(Qt::NoPen);
+        const qreal a = spec.shadowAlpha;
+        painter.setBrush(QColor(0, 0, 0, qRound(a * 0.22)));
+        painter.drawPath(continuousRoundedRect(bounds.adjusted(-px * 2.0, px * 1.5, px * 2.0, px * 3.5),
+                                               radius + px * 1.8));
+        painter.setBrush(QColor(0, 0, 0, qRound(a * 0.34)));
+        painter.drawPath(continuousRoundedRect(bounds.adjusted(-px, px, px, px * 2.2),
+                                               radius + px * 0.8));
+        painter.setBrush(QColor(0, 0, 0, qRound(a * 0.44)));
+        painter.drawPath(continuousRoundedRect(bounds.adjusted(0.0, px * 0.5, 0.0, px * 1.2),
+                                               radius));
+    }
+
+    // 2. Main fill clipped to exact continuous rounded silhouette.
+    const QPainterPath fillPath = continuousRoundedRect(bounds, radius);
+    QLinearGradient fill(bounds.topLeft(), bounds.bottomLeft());
+    fill.setColorAt(0.0, spec.top);
+    fill.setColorAt(1.0, spec.bottom);
+    painter.fillPath(fillPath, fill);
+
+    // 3. Exact 1-device-pixel inner highlight & bottom shade (subtracted curve,
+    //    zero overlapping strokes or corner brackets).
+    const QRectF innerBounds = bounds.adjusted(px, px, -px, -px);
+    const QPainterPath innerPath = continuousRoundedRect(innerBounds, qMax<qreal>(0.0, radius - px));
+    painter.save();
+    painter.setClipPath(innerPath, Qt::IntersectClip);
+    if (spec.recessed) {
+        fillInnerEdgeStrip(painter, innerPath, px, QColor(0, 0, 0, spec.bottomShadeAlpha));
+        fillInnerEdgeStrip(painter, innerPath, -px, QColor(255, 251, 244, spec.topHighlightAlpha));
+    } else {
+        fillInnerEdgeStrip(painter, innerPath, px, QColor(255, 251, 244, spec.topHighlightAlpha));
+        fillInnerEdgeStrip(painter, innerPath, -px, QColor(0, 0, 0, spec.bottomShadeAlpha));
+    }
+    painter.restore();
+
+    // 4. Single crisp 1-device-pixel outer perimeter rim (replaced cleanly when focused).
+    painter.setBrush(Qt::NoBrush);
+    if (spec.focusRing && spec.focusColor.alpha() > 0) {
+        const qreal fw = qMax<qreal>(1.0, spec.focusWidthPx) * px;
+        const QRectF ringRect = bounds.adjusted(fw * 0.5, fw * 0.5, -fw * 0.5, -fw * 0.5);
+        painter.setPen(QPen(spec.focusColor, fw));
+        painter.drawPath(continuousRoundedRect(ringRect, qMax<qreal>(0.0, radius - fw * 0.5)));
+    } else if (spec.outerBorder.alpha() > 0) {
+        const QRectF rimRect = bounds.adjusted(px * 0.5, px * 0.5, -px * 0.5, -px * 0.5);
+        painter.setPen(QPen(spec.outerBorder, px));
+        painter.drawPath(continuousRoundedRect(rimRect, qMax<qreal>(0.0, radius - px * 0.5)));
+    }
+
+    painter.restore();
+}
+
+void paintWindowShell(QPainter &painter, const QRectF &rawRect, qreal radius,
+                      qreal sidebarWidth, bool active)
+{
+    const qreal dpr = deviceScale(painter.device());
+    const qreal px = 1.0 / dpr;
+    const QRectF rect = snapRect(rawRect, dpr);
+    const QPainterPath shellPath = continuousRoundedRect(rect, radius);
+
+    painter.save();
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
+    painter.fillRect(rect, Qt::transparent);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    painter.save();
+    painter.setClipPath(shellPath, Qt::IntersectClip);
+
+    if (sidebarWidth > 0.0) {
+        const qreal splitX = snapPx(rect.left() + sidebarWidth, dpr);
+        QLinearGradient sb(rect.topLeft(), rect.bottomLeft());
+        sb.setColorAt(0.0, QColor(0x1d1c1a));
+        sb.setColorAt(1.0, QColor(0x181715));
+        painter.fillRect(QRectF(rect.left(), rect.top(), splitX - rect.left(), rect.height()), sb);
+
+        QLinearGradient body(QPointF(splitX, rect.top()), QPointF(splitX, rect.bottom()));
+        body.setColorAt(0.0, QColor(0x161514));
+        body.setColorAt(1.0, QColor(0x141312));
+        painter.fillRect(QRectF(splitX, rect.top(), rect.right() - splitX, rect.height()), body);
+
+        // Crisp 1-device-pixel architectural divider between sidebar and content.
+        painter.fillRect(QRectF(splitX - px, rect.top(), px, rect.height()),
+                         QColor(255, 250, 240, 15));
+        painter.fillRect(QRectF(splitX, rect.top(), px, rect.height()),
+                         QColor(0, 0, 0, 72));
+    } else {
+        QLinearGradient body(rect.topLeft(), rect.bottomLeft());
+        body.setColorAt(0.0, QColor(0x1e1d1b));
+        body.setColorAt(1.0, QColor(0x191816));
+        painter.fillRect(rect, body);
+    }
+
+    // Subtle 1-device-pixel top inner catchlight along the entire window rim.
+    if (radius > 0.0) {
+        fillInnerEdgeStrip(painter, shellPath, px,
+                           QColor(255, 251, 244, active ? 26 : 14));
+        fillInnerEdgeStrip(painter, shellPath, -px,
+                           QColor(0, 0, 0, active ? 68 : 44));
+    }
+    painter.restore();
+
+    // Subtle 1-device-pixel perimeter hairline so dark charcoal stays cleanly
+    // separated from dark wallpapers or terminal windows behind it.
+    if (radius > 0.0) {
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(QColor(255, 250, 240, active ? 28 : 16), px));
+        const QRectF rimRect = rect.adjusted(px * 0.5, px * 0.5, -px * 0.5, -px * 0.5);
+        painter.drawPath(continuousRoundedRect(rimRect, qMax<qreal>(0.0, radius - px * 0.5)));
+    }
+
+    painter.restore();
+}
+
+void paintButton(QPainter &painter, const QRectF &rect, qreal dpr, ButtonRole role,
+                 const QString &labelText, const QIcon &btnIcon, const QSize &iconSz,
+                 const QFont &font, bool enabled, bool hovered, bool down, bool focused)
+{
+    const qreal px = 1.0 / dpr;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+    if (role == ButtonRole::StepLeft || role == ButtonRole::StepRight) {
+        const bool left = role == ButtonRole::StepLeft;
+        const QRectF r = snapRect(rect.adjusted(0.0, px, 0.0, -px * 3.0), dpr);
+        // Stay strictly inside StepperFrame's 1-device-pixel outer rim and vertical dividers.
+        const QRectF inner = left ? r.adjusted(px, px, -px, -px)
+                                  : r.adjusted(px, px, -px, -px);
+        const QRectF cap = clippedStepRect(inner, left);
+        painter.save();
+        painter.setClipRect(inner, Qt::IntersectClip);
+        const qreal capR = qMax<qreal>(0.0, 7.5 - px);
+        const QPainterPath capPath = continuousRoundedRect(cap, capR);
+        if (enabled) {
+            QLinearGradient fill(cap.topLeft(), cap.bottomLeft());
+            if (down) {
+                fill.setColorAt(0.0, QColor(0x181715));
+                fill.setColorAt(1.0, QColor(0x1d1c19));
+            } else if (hovered) {
+                fill.setColorAt(0.0, QColor(0x32302c));
+                fill.setColorAt(1.0, QColor(0x282623));
+            } else {
+                fill.setColorAt(0.0, QColor(0x292724));
+                fill.setColorAt(1.0, QColor(0x22211e));
+            }
+            painter.fillPath(capPath, fill);
+            if (!down)
+                fillInnerEdgeStrip(painter, capPath, px, QColor(255, 251, 244, hovered ? 26 : 16));
+            else
+                fillInnerEdgeStrip(painter, capPath, px, QColor(0, 0, 0, 46));
+        }
+        if (focused) {
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(neutralFocus(108), px));
+            const QRectF focusR = cap.adjusted(px * 0.5, px * 0.5, -px * 0.5, -px * 0.5);
+            painter.drawPath(continuousRoundedRect(focusR, qMax<qreal>(0.0, capR - px * 0.5)));
+        }
+        painter.restore();
+
+        painter.setFont(font);
+        painter.setPen(enabled ? QColor(down ? secondaryText : SettingsStyle::text) : QColor(0x5d5953));
+        painter.drawText(inner.translated(0.0, down ? px : 0.0), Qt::AlignCenter, labelText);
+        painter.restore();
+        return;
+    }
+
+    const QRectF bounds = snapRect(rect.adjusted(px * 2.0, px, -px * 2.0, -px * 3.5), dpr);
+    QColor ink;
+
+    if (role == ButtonRole::Primary) {
+        SurfaceSpec spec;
+        if (!enabled) {
+            spec.top = QColor(0x33352c);
+            spec.bottom = QColor(0x2d2f27);
+            spec.outerBorder = QColor(12, 12, 10, 96);
+            spec.topHighlightAlpha = 10;
+            spec.bottomShadeAlpha = 22;
+            ink = QColor(0x838578);
+        } else if (down) {
+            spec.top = QColor(0x7c9355);
+            spec.bottom = QColor(0x748b4e);
+            spec.outerBorder = QColor(12, 16, 8, 152);
+            spec.topHighlightAlpha = 10;
+            spec.bottomShadeAlpha = 50;
+            spec.recessed = true;
+            spec.focusRing = focused;
+            spec.focusColor = QColor(242, 240, 232, 160);
+            spec.focusWidthPx = 1.5;
+            ink = QColor(accentInk);
+        } else {
+            spec.top = hovered ? QColor(0x9eb673) : QColor(0x93ac67);
+            spec.bottom = hovered ? QColor(0x8ca561) : QColor(0x839c59);
+            spec.outerBorder = QColor(12, 16, 8, 142);
+            spec.topHighlightAlpha = hovered ? 56 : 44;
+            spec.bottomShadeAlpha = 48;
+            spec.shadowAlpha = hovered ? 58 : 48;
+            spec.focusRing = focused;
+            spec.focusColor = QColor(242, 240, 232, 160);
+            spec.focusWidthPx = 1.5;
+            ink = QColor(accentInk);
+        }
+        paintSurface(painter, bounds, 7.5, spec);
+    } else if (role == ButtonRole::Secondary) {
+        SurfaceSpec spec;
+        if (!enabled) {
+            spec.top = QColor(0x21201d);
+            spec.bottom = QColor(0x1f1e1b);
+            spec.outerBorder = QColor(0, 0, 0, 72);
+            spec.topHighlightAlpha = 8;
+            spec.bottomShadeAlpha = 18;
+            ink = QColor(0x6e6a63);
+        } else if (down) {
+            spec.top = QColor(0x1d1c19);
+            spec.bottom = QColor(0x201f1c);
+            spec.outerBorder = QColor(8, 8, 7, 150);
+            spec.topHighlightAlpha = 8;
+            spec.bottomShadeAlpha = 48;
+            spec.recessed = true;
+            spec.focusRing = focused;
+            spec.focusColor = neutralFocus(118);
+            ink = QColor(secondaryText);
+        } else {
+            spec.top = hovered ? QColor(0x32302c) : QColor(0x2b2926);
+            spec.bottom = hovered ? QColor(0x292724) : QColor(0x23221f);
+            spec.outerBorder = QColor(8, 8, 7, 142);
+            spec.topHighlightAlpha = hovered ? 32 : 24;
+            spec.bottomShadeAlpha = 46;
+            spec.shadowAlpha = hovered ? 44 : 34;
+            spec.focusRing = focused;
+            spec.focusColor = neutralFocus(118);
+            ink = QColor(SettingsStyle::text);
+        }
+        paintSurface(painter, bounds, 7.5, spec);
+    } else {
+        if (!enabled) {
+            ink = QColor(0x746560);
+        } else {
+            if (hovered || down || focused) {
+                SurfaceSpec spec;
+                spec.top = down ? QColor(0x261a18) : QColor(hovered ? 0x352420 : 0x261d1b);
+                spec.bottom = down ? QColor(0x2a1c19) : QColor(hovered ? 0x2d1e1b : 0x221a18);
+                spec.outerBorder = QColor(0, 0, 0, down ? 132 : 96);
+                spec.topHighlightAlpha = down ? 8 : (hovered ? 20 : 12);
+                spec.bottomShadeAlpha = down ? 44 : 28;
+                spec.recessed = down;
+                spec.focusRing = focused;
+                spec.focusColor = QColor(225, 145, 130, 118);
+                paintSurface(painter, bounds, 7.5, spec);
+            }
+            ink = QColor(hovered ? 0xeb9f90 : danger);
+        }
+    }
+
+    const qreal gap = 7.0;
+    const bool hasIcon = !btnIcon.isNull();
+    const QSize sz = hasIcon ? iconSz : QSize(0, 0);
+    painter.setFont(font);
+    const qreal labelW = painter.fontMetrics().horizontalAdvance(labelText);
+    const qreal totalW = labelW + (hasIcon ? sz.width() + gap : 0.0);
+    const qreal yOffset = down ? px : 0.0;
+    qreal x = snapPx(bounds.center().x() - totalW / 2.0, dpr);
+
+    if (hasIcon) {
+        const qreal iy = snapPx(bounds.center().y() - sz.height() / 2.0 + yOffset, dpr);
+        const QRectF iconRect(x, iy, sz.width(), sz.height());
+        QPixmap pix = btnIcon.pixmap(sz, dpr, QIcon::Normal);
+        if (!enabled) {
+            QPainter tint(&pix);
+            tint.setCompositionMode(QPainter::CompositionMode_SourceIn);
+            tint.fillRect(pix.rect(), ink);
+            tint.end();
+        }
+        painter.drawPixmap(iconRect.topLeft(), pix);
+        x += sz.width() + gap;
+    }
+
+    painter.setPen(ink);
+    painter.drawText(QRectF(x, bounds.top() + yOffset, labelW + 2.0, bounds.height()),
+                     Qt::AlignLeft | Qt::AlignVCenter, labelText);
+    painter.restore();
+}
+
+void applyCleanFont(QFont &font)
+{
+    // Grayscale antialiasing avoids harsh RGB subpixel fringing on warm dark
+    // charcoal surfaces and stays sharp across 100/125/150/200% Wayland scales.
+    font.setStyleStrategy(static_cast<QFont::StyleStrategy>(
+        QFont::PreferAntialias | QFont::NoSubpixelAntialias));
+    font.setHintingPreference(QFont::PreferNoHinting);
+}
+
 QPalette darkPalette()
 {
     QPalette colors{QColor(panel)};
@@ -12,143 +408,401 @@ QPalette darkPalette()
     colors.setColor(QPalette::Base, background);
     colors.setColor(QPalette::AlternateBase, panel);
     colors.setColor(QPalette::Text, text);
-    colors.setColor(QPalette::Button, panel);
+    colors.setColor(QPalette::Button, elevated);
     colors.setColor(QPalette::ButtonText, text);
-    colors.setColor(QPalette::ToolTipBase, panel);
+    colors.setColor(QPalette::ToolTipBase, 0x262522);
     colors.setColor(QPalette::ToolTipText, text);
-    colors.setColor(QPalette::Highlight, accent);
-    colors.setColor(QPalette::HighlightedText, background);
-    colors.setColor(QPalette::Link, accent);
-    colors.setColor(QPalette::LinkVisited, accent);
+    colors.setColor(QPalette::Highlight, 0x3b3833);
+    colors.setColor(QPalette::HighlightedText, text);
+    colors.setColor(QPalette::Link, 0xc9c4ba);
+    colors.setColor(QPalette::LinkVisited, 0xbab5ab);
     colors.setColor(QPalette::PlaceholderText, muted);
     for (auto role : {QPalette::ButtonText, QPalette::Text, QPalette::WindowText})
-        colors.setColor(QPalette::Disabled, role, QColor(0x918d85));
+        colors.setColor(QPalette::Disabled, role, QColor(0x7c7870));
     return colors;
 }
 
 QString styleSheet()
 {
     return QStringLiteral(R"(
-        #sidebar { background: #1e1d1b; border-right: 1px solid #32302c; }
-        #group {
-            background: %1; border: 1px solid %2; border-radius: 14px;
-            border-top-color: #48453f; border-bottom-color: #100f0e;
-        }
-        #divider { background: %2; }
-        QLabel[secondary="true"] { color: %3; }
-        #settingsError { color: %4; }
+        #divider { background: rgba(255, 250, 240, 14); }
+        QLabel[secondary="true"] { color: %1; }
+        #settingsError { color: %2; }
         QTreeWidget, QScrollArea { border: none; background: transparent; }
-        QScrollBar:vertical { background: transparent; width: 8px; }
-        QScrollBar::handle:vertical { background: #54514b; border-radius: 4px; min-height: 30px; }
-        QScrollBar::handle:vertical:hover { background: #726e65; }
+        QTreeWidget::item { border: none; padding: 0; }
+        QTreeWidget::item:selected, QTreeWidget::item:hover { background: transparent; }
+        QScrollBar:vertical { background: transparent; width: 6px; margin: 2px 0; }
+        QScrollBar::handle:vertical { background: rgba(255, 250, 240, 42); border-radius: 3px; min-height: 28px; }
+        QScrollBar::handle:vertical:hover { background: rgba(255, 250, 240, 68); }
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
         QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
 
-        QMessageBox QLabel { min-width: 280px; }
-        QPushButton {
-            outline: none;
-            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #302f2b, stop:1 #292825);
-            color: #edeae3; border: 1px solid #43413c;
-            border-top-color: #55524b; border-bottom-color: #0f0e0d;
-            border-radius: 9px; padding: 8px 14px; font-weight: 600;
+        QSpinBox#pollIntervalSpin {
+            background: transparent;
+            border: none;
+            color: %3;
+            font-weight: 600;
+            padding: 0 8px;
+            selection-background-color: #3f3c37;
+            selection-color: %3;
         }
-        QPushButton:hover { background: #383630; }
-        QPushButton:pressed { background: #211f1d; border-top-color: #100f0e; border-bottom-color: #46433d; }
-        QPushButton[primary="true"] {
-            color: #1e2514; border-color: #a3b973;
-            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 %5, stop:1 #abc477);
-            border-top-color: #cee1a5; border-bottom-color: #7d905b;
+        QSpinBox#pollIntervalSpin:focus {
+            background: rgba(255, 250, 240, 10);
         }
-        QPushButton[primary="true"]:hover { background: #bfd78e; }
-        QPushButton[primary="true"]:pressed {
-            background: #a3ba73; border-top-color: #7d905b; border-bottom-color: #bad289;
+
+        QToolTip {
+            color: %3;
+            background: #282623;
+            border: 1px solid #3c3a35;
+            border-radius: 6px;
+            padding: 5px 8px;
         }
-        QPushButton[destructive="true"] { color: %4; background: transparent; border-color: transparent; }
-        QPushButton[destructive="true"]:hover { background: #392725; }
-        QPushButton:disabled { color: #a09b91; background: #272522; border-color: #36332f; }
-        QPushButton[nav="true"] {
-            background: transparent; border: 1px solid transparent; color: #c2beb5;
-            text-align: left; padding: 11px 12px; font-weight: 500;
+
+        QMenu {
+            background: #22211e;
+            border: 1px solid #393732;
+            border-radius: 8px;
+            padding: 4px;
+            color: %3;
         }
-        QPushButton[nav="true"]:hover { background: #2b2926; }
-        QPushButton[nav="true"]:checked {
-            background: #303528; color: %5; font-weight: 600;
-            border-top-color: #444b36; border-bottom-color: #151611;
+        QMenu::item {
+            padding: 6px 22px 6px 12px;
+            border-radius: 5px;
         }
-        QSpinBox {
-            background: #1a1917; border: 1px solid #413f39; padding: 6px 3px;
-            border-top-color: #11100f; border-bottom-color: #504c44;
+        QMenu::item:selected {
+            background: #33312d;
+            color: %3;
         }
-        QPushButton:focus, QSpinBox:focus { border-color: %5; }
-        QPushButton[nav="true"]:checked:focus { border-color: #83925f; }
-        QPushButton[primary="true"]:focus { border: 2px solid #edf2d9; padding: 7px 13px; }
-        #decreaseInterval, #increaseInterval { padding: 8px 0; border-radius: 0; }
-        #decreaseInterval { border-top-left-radius: 8px; border-bottom-left-radius: 8px; }
-        #increaseInterval { border-top-right-radius: 8px; border-bottom-right-radius: 8px; }
-        QToolTip { color: #f3f0e9; background: #2b2926; border: 1px solid #46433d; padding: 5px; }
-    )").arg(QColor(panel).name(), QColor(line).name(), QColor(muted).name(),
-            QColor(danger).name(), QColor(accent).name());
+        QMenu::separator {
+            height: 1px;
+            background: rgba(255, 250, 240, 16);
+            margin: 4px 8px;
+        }
+
+        QMessageBox { background: transparent; }
+        QMessageBox QLabel { color: %3; min-width: 280px; }
+        QMessageBox QLabel#qt_msgbox_informativelabel { color: %1; }
+    )").arg(QColor(muted).name(), QColor(danger).name(), QColor(text).name());
 }
 
-// Draw the same small set of line icons on desktops with or without an SVG plugin.
+void SidebarFrame::paintEvent(QPaintEvent *)
+{
+    // Background is drawn seamlessly as part of SettingsWindow's unified window shell.
+}
+
+void CardFrame::paintEvent(QPaintEvent *)
+{
+    QPainter painter(this);
+    const qreal dpr = deviceScale(this);
+    const qreal px = 1.0 / dpr;
+    SurfaceSpec spec;
+    spec.top = QColor(0x23221f);
+    spec.bottom = QColor(0x1f1e1b);
+    spec.outerBorder = QColor(8, 8, 7, 138);
+    spec.topHighlightAlpha = 20;
+    spec.bottomShadeAlpha = 46;
+    spec.shadowAlpha = 50;
+    // Leave subtle perimeter breathing room so the soft shadow never clips.
+    paintSurface(painter, QRectF(rect()).adjusted(px * 2.0, px, -px * 2.0, -px * 4.0), 11.5, spec);
+}
+
+StepperFrame::StepperFrame(QWidget *parent) : QFrame(parent)
+{
+    setFixedHeight(32);
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+}
+
+void StepperFrame::paintEvent(QPaintEvent *)
+{
+    QPainter painter(this);
+    const qreal dpr = deviceScale(this);
+    const qreal px = 1.0 / dpr;
+    const QRectF outer = snapRect(QRectF(rect()).adjusted(0.0, px, 0.0, -px * 3.0), dpr);
+
+    // Subtle grounded contact shadow beneath the whole segmented control.
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(0, 0, 0, 28));
+    painter.drawPath(continuousRoundedRect(outer.adjusted(-px, px * 0.8, px, px * 1.8), 8.2));
+    painter.restore();
+
+    SurfaceSpec spec;
+    spec.top = QColor(0x171614);
+    spec.bottom = QColor(0x1b1a17);
+    spec.outerBorder = QColor(8, 8, 7, 148);
+    spec.topHighlightAlpha = 14;
+    spec.bottomShadeAlpha = 54;
+    spec.recessed = true;
+    paintSurface(painter, outer, 7.5, spec);
+
+    // Crisp 1-device-pixel vertical hairlines matching the 32px left/right caps.
+    if (width() > 68) {
+        const qreal xLeft = snapPx(32.0, dpr);
+        const qreal xRight = snapPx(width() - 32.0, dpr);
+        const qreal y1 = outer.top() + px;
+        const qreal y2 = outer.bottom() - px;
+        painter.fillRect(QRectF(xLeft - px, y1, px, y2 - y1), QColor(0, 0, 0, 118));
+        painter.fillRect(QRectF(xLeft, y1, px, y2 - y1), QColor(255, 251, 244, 14));
+        painter.fillRect(QRectF(xRight, y1, px, y2 - y1), QColor(0, 0, 0, 118));
+        painter.fillRect(QRectF(xRight - px, y1, px, y2 - y1), QColor(255, 251, 244, 14));
+    }
+}
+
+StatusDot::StatusDot(QWidget *parent) : QWidget(parent)
+{
+    setFixedSize(10, 10);
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+}
+
+void StatusDot::setColor(QRgb color)
+{
+    const QColor next(color);
+    if (m_color != next) {
+        m_color = next;
+        update();
+    }
+}
+
+QSize StatusDot::sizeHint() const
+{
+    return {10, 10};
+}
+
+void StatusDot::paintEvent(QPaintEvent *)
+{
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const qreal dpr = deviceScale(this);
+    const qreal px = 1.0 / dpr;
+    const QRectF dot(1.5, 1.5, 7.0, 7.0);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(0, 0, 0, 72));
+    painter.drawEllipse(dot.translated(0.0, px * 0.8));
+
+    QLinearGradient fill(dot.topLeft(), dot.bottomLeft());
+    fill.setColorAt(0.0, m_color.lighter(110));
+    fill.setColorAt(1.0, m_color.darker(108));
+    painter.setBrush(fill);
+    painter.drawEllipse(dot);
+
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(QColor(255, 255, 245, 42), px));
+    painter.drawArc(dot.adjusted(px * 0.6, px * 0.6, -px * 0.6, -px * 0.6), 35 * 16, 110 * 16);
+}
+
+ActionButton::ActionButton(Role role, const QString &text, QWidget *parent)
+    : QPushButton(text, parent), m_role(role)
+{
+    setCursor(Qt::PointingHandCursor);
+    QFont f = font();
+    f.setWeight(QFont::DemiBold);
+    if (role != Role::StepLeft && role != Role::StepRight && f.pointSizeF() > 0)
+        f.setPointSizeF(qMax(9.4, f.pointSizeF() * 0.93));
+    applyCleanFont(f);
+    setFont(f);
+    setIconSize({14, 14});
+}
+
+ActionButton::ActionButton(Role role, const QIcon &icon, const QString &text, QWidget *parent)
+    : ActionButton(role, text, parent)
+{
+    setIcon(icon);
+}
+
+QSize ActionButton::sizeHint() const
+{
+    if (m_role == Role::StepLeft || m_role == Role::StepRight)
+        return {32, 32};
+    const int iconWidth = icon().isNull() ? 0 : iconSize().width() + 7;
+    const int textWidth = fontMetrics().horizontalAdvance(text());
+    const int hPad = m_role == Role::Primary ? 28 : m_role == Role::Destructive ? 22 : 26;
+    return {textWidth + iconWidth + hPad, m_role == Role::Primary ? 34 : 32};
+}
+
+QSize ActionButton::minimumSizeHint() const
+{
+    return sizeHint();
+}
+
+void ActionButton::enterEvent(QEnterEvent *event)
+{
+    m_hovered = true;
+    update();
+    QPushButton::enterEvent(event);
+}
+
+void ActionButton::leaveEvent(QEvent *event)
+{
+    m_hovered = false;
+    update();
+    QPushButton::leaveEvent(event);
+}
+
+void ActionButton::paintEvent(QPaintEvent *)
+{
+    QPainter painter(this);
+    const bool enabled = isEnabled();
+    paintButton(painter, rect(), deviceScale(this), m_role, text(), icon(), iconSize(),
+                font(), enabled, m_hovered && enabled, isDown() && enabled, hasFocus() && enabled);
+}
+
+NavButton::NavButton(Symbol symbol, const QString &text, QWidget *parent)
+    : QPushButton(text, parent)
+    , m_inactiveIcon(SettingsStyle::icon(symbol, 0x99948c))
+    , m_activeIcon(SettingsStyle::icon(symbol, accent))
+{
+    setCheckable(true);
+    setCursor(Qt::PointingHandCursor);
+    setIconSize({16, 16});
+    setProperty("nav", true);
+    QFont f = font();
+    if (f.pointSizeF() > 0)
+        f.setPointSizeF(qMax(9.4, f.pointSizeF() * 0.95));
+    applyCleanFont(f);
+    setFont(f);
+}
+
+QSize NavButton::sizeHint() const
+{
+    return {158, 35};
+}
+
+void NavButton::enterEvent(QEnterEvent *event)
+{
+    m_hovered = true;
+    update();
+    QPushButton::enterEvent(event);
+}
+
+void NavButton::leaveEvent(QEvent *event)
+{
+    m_hovered = false;
+    update();
+    QPushButton::leaveEvent(event);
+}
+
+void NavButton::paintEvent(QPaintEvent *)
+{
+    QPainter painter(this);
+    const qreal dpr = deviceScale(this);
+    const qreal px = 1.0 / dpr;
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    const bool checked = isChecked();
+    const bool down = isDown();
+    const bool focused = hasFocus();
+    const QRectF bounds = snapRect(QRectF(rect()).adjusted(px, px, -px, -px * 3.0), dpr);
+
+    if (checked) {
+        SurfaceSpec spec;
+        spec.top = down ? QColor(0x23221f) : (m_hovered ? QColor(0x302e2a) : QColor(0x2b2926));
+        spec.bottom = down ? QColor(0x252420) : (m_hovered ? QColor(0x282623) : QColor(0x242220));
+        spec.outerBorder = QColor(8, 8, 7, 138);
+        spec.topHighlightAlpha = down ? 8 : (m_hovered ? 28 : 22);
+        spec.bottomShadeAlpha = 44;
+        spec.shadowAlpha = down ? 0 : 38;
+        spec.recessed = down;
+        spec.focusRing = focused;
+        spec.focusColor = neutralFocus(74);
+        paintSurface(painter, bounds, 7.5, spec);
+    } else if (down || m_hovered || focused) {
+        SurfaceSpec spec;
+        if (down) {
+            spec.top = QColor(0x181715);
+            spec.bottom = QColor(0x1b1a18);
+            spec.outerBorder = QColor(0, 0, 0, 92);
+            spec.topHighlightAlpha = 8;
+            spec.bottomShadeAlpha = 32;
+            spec.recessed = true;
+        } else {
+            spec.top = QColor(255, 250, 240, m_hovered ? 12 : 0);
+            spec.bottom = QColor(255, 250, 240, m_hovered ? 7 : 0);
+            spec.outerBorder = QColor(0, 0, 0, 0);
+            spec.topHighlightAlpha = m_hovered ? 10 : 0;
+            spec.bottomShadeAlpha = 0;
+        }
+        spec.focusRing = focused;
+        spec.focusColor = neutralFocus(86);
+        paintSurface(painter, bounds, 7.5, spec);
+    }
+
+    const qreal yShift = down ? px : 0.0;
+    const QSize sz = iconSize();
+    const qreal ix = snapPx(bounds.left() + 11.0, dpr);
+    const qreal iy = snapPx(bounds.center().y() - sz.height() / 2.0 + yShift, dpr);
+    const QRectF iconRect(ix, iy, sz.width(), sz.height());
+    const QIcon &currentIcon = checked ? m_activeIcon : m_inactiveIcon;
+    painter.drawPixmap(iconRect.topLeft(), currentIcon.pixmap(sz, dpr));
+
+    QFont f = font();
+    f.setWeight(checked ? QFont::DemiBold : QFont::Medium);
+    painter.setFont(f);
+    painter.setPen(QColor(checked ? SettingsStyle::text : (m_hovered ? 0xe0dcd3 : 0xb4afa6)));
+    const QRectF labelRect(iconRect.right() + 10.0, bounds.top() + yShift,
+                           bounds.right() - iconRect.right() - 18.0, bounds.height());
+    painter.drawText(labelRect, Qt::AlignLeft | Qt::AlignVCenter, text());
+}
+
+// Draw the same delicate line icons on desktops with or without an SVG plugin.
 static void drawSymbol(QPainter &p, Symbol symbol)
 {
     switch (symbol) {
     case Symbol::Account:
-        p.drawEllipse(QPointF(12, 7), 4, 4);
-        p.drawArc(QRectF(4, 14, 16, 13), 0, 180 * 16);
+        p.drawEllipse(QPointF(12, 7.5), 3.6, 3.6);
+        p.drawArc(QRectF(4.8, 14.2, 14.4, 11.8), 0, 180 * 16);
         break;
     case Symbol::Bell: {
         QPainterPath bell;
-        bell.moveTo(3, 17);
-        bell.cubicTo(8, 13, 2, 3, 12, 3);
-        bell.cubicTo(22, 3, 16, 13, 21, 17);
+        bell.moveTo(4, 17);
+        bell.cubicTo(8.5, 13.5, 4, 3.8, 12, 3.8);
+        bell.cubicTo(20, 3.8, 15.5, 13.5, 20, 17);
         bell.closeSubpath();
         p.drawPath(bell);
-        p.drawArc(QRectF(9.5, 16, 5, 5), 210 * 16, 120 * 16);
+        p.drawArc(QRectF(9.6, 16.2, 4.8, 4.6), 205 * 16, 130 * 16);
         break;
     }
     case Symbol::Activity:
-        p.drawPolyline(QPolygonF{{2, 12}, {7, 12}, {10, 3}, {14, 21}, {17, 12}, {22, 12}});
+        p.drawPolyline(QPolygonF{{2.8, 12}, {7.2, 12}, {9.8, 4.2}, {14.2, 19.8}, {16.8, 12}, {21.2, 12}});
         break;
     case Symbol::Add:
-        p.drawLine(4, 12, 20, 12);
-        p.drawLine(12, 4, 12, 20);
+        p.drawLine(QPointF(5.5, 12), QPointF(18.5, 12));
+        p.drawLine(QPointF(12, 5.5), QPointF(12, 18.5));
         break;
     case Symbol::Refresh:
-        p.drawArc(QRectF(3, 3, 18, 18), 22 * 16, 142 * 16);
-        p.drawArc(QRectF(3, 3, 18, 18), 202 * 16, 142 * 16);
-        p.drawPolyline(QPolygonF{{21, 3}, {21, 9}, {15, 9}});
-        p.drawPolyline(QPolygonF{{3, 21}, {3, 15}, {9, 15}});
+        p.drawArc(QRectF(3.6, 3.6, 16.8, 16.8), 24 * 16, 138 * 16);
+        p.drawArc(QRectF(3.6, 3.6, 16.8, 16.8), 204 * 16, 138 * 16);
+        p.drawPolyline(QPolygonF{{20.4, 4.2}, {20.4, 9.2}, {15.4, 9.2}});
+        p.drawPolyline(QPolygonF{{3.6, 19.8}, {3.6, 14.8}, {8.6, 14.8}});
         break;
     case Symbol::Trash:
-        p.drawLine(3, 6, 21, 6);
-        p.drawPolyline(QPolygonF{{9, 6}, {9, 3}, {15, 3}, {15, 6}});
-        p.drawPolyline(QPolygonF{{5, 6}, {6, 21}, {18, 21}, {19, 6}});
-        p.drawLine(10, 10, 10, 17);
-        p.drawLine(14, 10, 14, 17);
+        p.drawLine(QPointF(4, 6.5), QPointF(20, 6.5));
+        p.drawPolyline(QPolygonF{{9.2, 6.5}, {9.2, 3.8}, {14.8, 3.8}, {14.8, 6.5}});
+        p.drawPolyline(QPolygonF{{6, 6.5}, {6.8, 20}, {17.2, 20}, {18, 6.5}});
+        p.drawLine(QPointF(10.2, 10.2), QPointF(10.2, 16.2));
+        p.drawLine(QPointF(13.8, 10.2), QPointF(13.8, 16.2));
         break;
     case Symbol::Lock:
-        p.drawRoundedRect(QRectF(5, 10, 14, 11), 2, 2);
-        p.drawArc(QRectF(8, 3, 8, 12), 0, 180 * 16);
-        p.drawLine(12, 15, 12, 17);
+        p.drawRoundedRect(QRectF(5.5, 10.2, 13, 10.2), 2.2, 2.2);
+        p.drawArc(QRectF(8.2, 3.8, 7.6, 11.2), 0, 180 * 16);
+        p.drawLine(QPointF(12, 14.4), QPointF(12, 16.6));
         break;
     case Symbol::Mail:
-        p.drawRoundedRect(QRectF(2, 5, 20, 14), 2, 2);
-        p.drawPolyline(QPolygonF{{3, 7}, {12, 13}, {21, 7}});
+        p.drawRoundedRect(QRectF(2.8, 5.4, 18.4, 13.2), 2.2, 2.2);
+        p.drawPolyline(QPolygonF{{3.8, 7.2}, {12, 13.2}, {20.2, 7.2}});
         break;
     case Symbol::Clock:
-        p.drawEllipse(QPointF(12, 12), 9, 9);
-        p.drawPolyline(QPolygonF{{12, 7}, {12, 12}, {16, 14}});
+        p.drawEllipse(QPointF(12, 12), 8.6, 8.6);
+        p.drawPolyline(QPolygonF{{12, 7.2}, {12, 12}, {15.6, 14.2}});
         break;
     case Symbol::Check:
-        p.drawEllipse(QPointF(12, 12), 9, 9);
-        p.drawPolyline(QPolygonF{{8, 12}, {11, 15}, {16, 9}});
+        p.drawEllipse(QPointF(12, 12), 8.6, 8.6);
+        p.drawPolyline(QPolygonF{{8.3, 12.1}, {10.9, 14.8}, {15.8, 9.4}});
         break;
     case Symbol::Alert:
-        p.drawEllipse(QPointF(12, 12), 9, 9);
-        p.drawLine(12, 7, 12, 12);
-        p.drawPoint(12, 16);
+        p.drawEllipse(QPointF(12, 12), 8.6, 8.6);
+        p.drawLine(QPointF(12, 7.6), QPointF(12, 12.4));
+        p.drawPoint(QPointF(12, 16.0));
         break;
     }
 }
@@ -157,12 +811,12 @@ QIcon icon(Symbol symbol, QRgb color)
 {
     QIcon result;
     for (auto state : {QIcon::Off, QIcon::On}) {
-        QPixmap image(72, 72);
+        QPixmap image(96, 96);
         image.fill(Qt::transparent);
         QPainter painter(&image);
-        painter.scale(3, 3);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(QPen(QColor(state == QIcon::On ? accent : color), 1.9,
+        painter.scale(4.0, 4.0);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(QPen(QColor(state == QIcon::On ? accent : color), 1.65,
                             Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         drawSymbol(painter, symbol);
         painter.end();
@@ -180,7 +834,7 @@ Switch::Switch(const QString &label, QWidget *parent) : QCheckBox(parent)
 
 QSize Switch::sizeHint() const
 {
-    return {48, 30};
+    return {46, 28};
 }
 
 bool Switch::hitButton(const QPoint &point) const
@@ -188,25 +842,205 @@ bool Switch::hitButton(const QPoint &point) const
     return rect().contains(point);
 }
 
+void Switch::enterEvent(QEnterEvent *event)
+{
+    m_hovered = true;
+    update();
+    QCheckBox::enterEvent(event);
+}
+
+void Switch::leaveEvent(QEvent *event)
+{
+    m_hovered = false;
+    update();
+    QCheckBox::leaveEvent(event);
+}
+
 void Switch::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const qreal dpr = deviceScale(this);
+    const qreal px = 1.0 / dpr;
+
+    const bool checked = isChecked();
+    const bool down = isDown();
+    const bool enabled = isEnabled();
+    const QRectF track = snapRect(QRectF(4.0, 4.0, 38.0, 20.0), dpr);
+    const qreal trackR = track.height() * 0.5;
+
     if (hasFocus()) {
-        painter.setPen(QPen(QColor(accent), 1.5));
-        painter.drawRoundedRect(QRectF(1, 1, 46, 28), 14, 14);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(neutralFocus(104), px * 1.25));
+        const QRectF ring = track.adjusted(-px * 2.5, -px * 2.5, px * 2.5, px * 2.5);
+        painter.drawRoundedRect(ring, trackR + px * 2.5, trackR + px * 2.5);
     }
+
+    SurfaceSpec trackSpec;
+    if (!enabled) {
+        trackSpec.top = QColor(0x282724);
+        trackSpec.bottom = QColor(0x2c2b27);
+        trackSpec.outerBorder = QColor(0, 0, 0, 82);
+        trackSpec.topHighlightAlpha = 8;
+        trackSpec.bottomShadeAlpha = 26;
+    } else if (checked) {
+        const QColor baseTop = m_hovered ? QColor(0x7c9453) : QColor(0x708848);
+        const QColor baseBot = m_hovered ? QColor(0x6b8245) : QColor(0x60763d);
+        trackSpec.top = down ? baseBot.darker(108) : baseTop;
+        trackSpec.bottom = baseBot;
+        trackSpec.outerBorder = QColor(12, 16, 8, 134);
+        trackSpec.topHighlightAlpha = 14;
+        trackSpec.bottomShadeAlpha = 50;
+    } else {
+        trackSpec.top = m_hovered ? QColor(0x363430) : QColor(0x302e2a);
+        trackSpec.bottom = m_hovered ? QColor(0x2f2d29) : QColor(0x292724);
+        trackSpec.outerBorder = QColor(8, 8, 7, 146);
+        trackSpec.topHighlightAlpha = 12;
+        trackSpec.bottomShadeAlpha = 64;
+    }
+    trackSpec.recessed = true;
+    paintSurface(painter, track, trackR, trackSpec);
+
+    // Smooth porcelain-like circular thumb clipped cleanly within the track.
+    const qreal pad = 2.0;
+    const qreal thumbH = track.height() - pad * 2.0;
+    const qreal thumbW = down ? thumbH + 3.0 : thumbH;
+    const qreal thumbX = checked ? (track.right() - pad - thumbW) : (track.left() + pad);
+    const QRectF thumb(thumbX, track.top() + pad, thumbW, thumbH);
+    const qreal thumbR = thumbH * 0.5;
+
+    painter.save();
+    painter.setClipPath(continuousRoundedRect(track, trackR), Qt::IntersectClip);
     painter.setPen(Qt::NoPen);
-    const QColor track(isChecked() ? accent : 0x625f58);
-    const QRectF bounds(4, 4, 40, 22);
-    painter.setBrush(QColor(0, 0, 0, 65));
-    painter.drawRoundedRect(bounds.translated(0, 1), 11, 11);
-    QLinearGradient shading(bounds.topLeft(), bounds.bottomLeft());
-    shading.setColorAt(0, track.lighter(underMouse() ? 109 : 103));
-    shading.setColorAt(1, underMouse() ? track : track.darker(105));
-    painter.setBrush(shading);
-    painter.drawRoundedRect(bounds, 11, 11);
-    painter.setBrush(QColor(isChecked() ? background : SettingsStyle::text));
-    painter.drawEllipse(QPointF(isChecked() ? 33 : 15, 15), 8, 8);
+    painter.setBrush(QColor(0, 0, 0, enabled ? 32 : 16));
+    painter.drawRoundedRect(thumb.adjusted(-px * 0.6, px * 0.6, px * 0.6, px * 1.4), thumbR + px * 0.5, thumbR + px * 0.5);
+    painter.setBrush(QColor(0, 0, 0, enabled ? 52 : 22));
+    painter.drawRoundedRect(thumb.translated(0.0, px * 0.7), thumbR, thumbR);
+    painter.restore();
+
+    QPainterPath thumbPath;
+    thumbPath.addRoundedRect(thumb, thumbR, thumbR);
+    QLinearGradient knob(thumb.topLeft(), thumb.bottomLeft());
+    if (!enabled) {
+        knob.setColorAt(0.0, QColor(0x7c7870));
+        knob.setColorAt(1.0, QColor(0x6e6a63));
+    } else if (checked) {
+        knob.setColorAt(0.0, QColor(0xf6f3ed));
+        knob.setColorAt(1.0, QColor(0xe4e0d8));
+    } else {
+        knob.setColorAt(0.0, QColor(m_hovered ? 0xc2bdb4 : 0xada89f));
+        knob.setColorAt(1.0, QColor(m_hovered ? 0xaba69d : 0x99948c));
+    }
+    painter.fillPath(thumbPath, knob);
+
+    // Subtle subtracted 1-device-pixel top sheen on the thumb (zero jagged border!).
+    painter.save();
+    painter.setClipPath(thumbPath, Qt::IntersectClip);
+    fillInnerEdgeStrip(painter, thumbPath, px, QColor(255, 255, 252, checked ? 150 : 62));
+    painter.restore();
+}
+
+WindowControlButton::WindowControlButton(Kind kind, QWidget *parent)
+    : QPushButton(parent), m_kind(kind)
+{
+    setFocusPolicy(Qt::NoFocus);
+    setCursor(Qt::ArrowCursor);
+    setFixedSize(26, 26);
+    if (kind == Kind::Minimize) {
+        setAccessibleName(QStringLiteral("Minimize"));
+        setToolTip(QStringLiteral("Minimize"));
+    } else if (kind == Kind::Maximize) {
+        setAccessibleName(QStringLiteral("Maximize"));
+        setToolTip(QStringLiteral("Maximize"));
+    } else {
+        setAccessibleName(QStringLiteral("Close"));
+        setToolTip(QStringLiteral("Close Settings and keep checking mail"));
+    }
+}
+
+void WindowControlButton::setMaximized(bool maximized)
+{
+    if (m_maximized != maximized) {
+        m_maximized = maximized;
+        setAccessibleName(maximized ? QStringLiteral("Restore") : QStringLiteral("Maximize"));
+        setToolTip(maximized ? QStringLiteral("Restore") : QStringLiteral("Maximize"));
+        update();
+    }
+}
+
+void WindowControlButton::setWindowActive(bool active)
+{
+    if (m_windowActive != active) {
+        m_windowActive = active;
+        update();
+    }
+}
+
+QSize WindowControlButton::sizeHint() const
+{
+    return {26, 26};
+}
+
+void WindowControlButton::enterEvent(QEnterEvent *event)
+{
+    m_hovered = true;
+    update();
+    QPushButton::enterEvent(event);
+}
+
+void WindowControlButton::leaveEvent(QEvent *event)
+{
+    m_hovered = false;
+    update();
+    QPushButton::leaveEvent(event);
+}
+
+void WindowControlButton::paintEvent(QPaintEvent *)
+{
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const qreal dpr = deviceScale(this);
+    const qreal px = 1.0 / dpr;
+    const bool down = isDown();
+    const QRectF well = snapRect(QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0), dpr);
+
+    if (m_hovered || down) {
+        const QColor fill = m_kind == Kind::Close
+            ? QColor(210, 96, 84, down ? 115 : 74)
+            : QColor(255, 250, 240, down ? 14 : 22);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(fill);
+        painter.drawEllipse(well);
+    }
+
+    QColor glyph = m_kind == Kind::Close && (m_hovered || down)
+        ? QColor(0xf6f0ee)
+        : QColor(m_hovered ? SettingsStyle::text : secondaryText);
+    if (!m_windowActive && !m_hovered && !down)
+        glyph.setAlphaF(0.45);
+    else if (!m_hovered && !down)
+        glyph.setAlphaF(0.78);
+
+    const qreal cx = snapPx(rect().center().x() + 0.5, dpr);
+    const qreal cy = snapPx(rect().center().y() + 0.5, dpr);
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(glyph, qMax<qreal>(1.05, px * 1.35), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+
+    if (m_kind == Kind::Minimize) {
+        const qreal y = snapPx(cy + 0.5, dpr);
+        painter.drawLine(QPointF(cx - 4.0, y), QPointF(cx + 4.0, y));
+    } else if (m_kind == Kind::Maximize) {
+        if (m_maximized) {
+            const QRectF front(cx - 4.0, cy - 2.0, 6.2, 6.2);
+            painter.drawRoundedRect(front, 1.2, 1.2);
+            painter.drawLine(QPointF(cx - 1.5, cy - 4.0), QPointF(cx + 4.0, cy - 4.0));
+            painter.drawLine(QPointF(cx + 4.0, cy - 4.0), QPointF(cx + 4.0, cy + 1.5));
+        } else {
+            painter.drawRoundedRect(QRectF(cx - 3.8, cy - 3.8, 7.6, 7.6), 1.4, 1.4);
+        }
+    } else {
+        painter.drawLine(QPointF(cx - 3.6, cy - 3.6), QPointF(cx + 3.6, cy + 3.6));
+        painter.drawLine(QPointF(cx + 3.6, cy - 3.6), QPointF(cx - 3.6, cy + 3.6));
+    }
 }
 } // namespace SettingsStyle
