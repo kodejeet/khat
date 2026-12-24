@@ -56,6 +56,7 @@ public:
     qint64 lastCheckEpoch() const { return m_lastCheckEpoch; }
     qint64 lastSuccessEpoch() const { return m_lastSuccessEpoch; }
     qint64 nextCheckEpoch() const { return m_nextCheckEpoch; }
+    qint64 accountNextCheckEpoch(const QString &accountId) const;
     QString lastError() const { return m_lastError; }
     QList<SyncResult> lastResults() const { return m_lastResults; }
     int backoffFailureCount() const { return m_backoff.failureCount(); }

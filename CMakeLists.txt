@@ -9,7 +9,18 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 include(CTest)
 include(GNUInstallDirs)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Network Sql Widgets DBus)
+option(KHAT_BUILD_CLI "Build the khat command-line frontend" ON)
+option(KHAT_BUILD_GUI "Build the khat-settings graphical frontend" ON)
+
+if(NOT KHAT_BUILD_CLI AND NOT KHAT_BUILD_GUI)
+    message(FATAL_ERROR "At least one of KHAT_BUILD_CLI or KHAT_BUILD_GUI must be ON.")
+endif()
+
+set(KHAT_QT_COMPONENTS Core Network Sql DBus)
+if(KHAT_BUILD_GUI)
+    list(APPEND KHAT_QT_COMPONENTS Gui Widgets)
+endif()
+find_package(Qt6 6.5 REQUIRED COMPONENTS ${KHAT_QT_COMPONENTS})
 
 qt_standard_project_setup()
 
@@ -42,6 +53,10 @@ add_library(khat_ipc STATIC
 )
 target_include_directories(khat_ipc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(khat_ipc PUBLIC khat_config Qt6::Core Qt6::Network)
+target_compile_definitions(khat_ipc PRIVATE
+    KHAT_DAEMON_PATH="${CMAKE_INSTALL_FULL_LIBEXECDIR}/khat/khatd"
+    KHAT_SETTINGS_PATH="${CMAKE_INSTALL_FULL_BINDIR}/khat-settings"
+)
 
 add_library(khat_core STATIC
     src/app/AppController.cpp
@@ -99,8 +114,8 @@ add_library(khat_core STATIC
     src/sync/SyncScheduler.h
     src/sync/SyncService.cpp
     src/sync/SyncService.h
-    src/app/SettingsProcess.cpp
-    src/app/SettingsProcess.h
+    src/app/UiSession.cpp
+    src/app/UiSession.h
 )
 
 target_include_directories(khat_core PUBLIC
@@ -116,46 +131,87 @@ target_link_libraries(khat_core PUBLIC
     Qt6::Sql
 )
 
-qt_add_executable(khat
-    src/main.cpp
+if(KHAT_BUILD_CLI)
+    set(KHAT_HAS_CLI_VALUE 1)
+else()
+    set(KHAT_HAS_CLI_VALUE 0)
+endif()
+if(KHAT_BUILD_GUI)
+    set(KHAT_HAS_GUI_VALUE 1)
+else()
+    set(KHAT_HAS_GUI_VALUE 0)
+endif()
+
+qt_add_executable(khatd
+    src/daemon/DaemonCommandRouter.cpp
+    src/daemon/DaemonCommandRouter.h
+    src/daemon/daemon_main.cpp
 )
-
-add_library(khat_ui STATIC
-    src/ui/AccountDelegate.cpp src/ui/AccountDelegate.h
-    src/ui/SettingsWindow.cpp src/ui/SettingsWindow.h
-    src/ui/SettingsStyle.cpp src/ui/SettingsStyle.h
-)
-target_link_libraries(khat_ui PUBLIC khat_config Qt6::Widgets)
-
-qt_add_executable(khat-settings src/ui/settings_main.cpp)
-target_link_libraries(khat-settings PRIVATE khat_ui)
-add_dependencies(khat khat-settings)
-
-qt_add_resources(khat-settings "application-icons"
-    PREFIX "/icons"
-    BASE "assets/icons"
-    FILES
-        assets/icons/khat-16.png
-        assets/icons/khat-24.png
-        assets/icons/khat-32.png
-        assets/icons/khat-48.png
-        assets/icons/khat-64.png
-        assets/icons/khat-128.png
-        assets/icons/khat-256.png
-        assets/icons/khat-512.png
-)
-
-target_compile_definitions(khat PRIVATE
+target_compile_definitions(khatd PRIVATE
     KHAT_VERSION="${PROJECT_VERSION}"
+    KHAT_HAS_CLI=${KHAT_HAS_CLI_VALUE}
+    KHAT_HAS_GUI=${KHAT_HAS_GUI_VALUE}
 )
-
-target_link_libraries(khat PRIVATE
+target_link_libraries(khatd PRIVATE
     khat_core
     Qt6::Core
     Qt6::Network
     Qt6::Sql
     Qt6::DBus
 )
+
+set(KHAT_OPT_TARGETS khat_config khat_ipc khat_core khatd)
+
+if(KHAT_BUILD_CLI)
+    qt_add_executable(khat
+        src/cli/cli_main.cpp
+    )
+    target_compile_definitions(khat PRIVATE
+        KHAT_VERSION="${PROJECT_VERSION}"
+        KHAT_HAS_CLI=${KHAT_HAS_CLI_VALUE}
+        KHAT_HAS_GUI=${KHAT_HAS_GUI_VALUE}
+    )
+    target_link_libraries(khat PRIVATE
+        khat_config
+        khat_ipc
+        Qt6::Core
+        Qt6::Network
+    )
+    list(APPEND KHAT_OPT_TARGETS khat)
+endif()
+
+if(KHAT_BUILD_GUI)
+    add_library(khat_ui STATIC
+        src/ui/AccountDelegate.cpp src/ui/AccountDelegate.h
+        src/ui/SettingsWindow.cpp src/ui/SettingsWindow.h
+        src/ui/SettingsStyle.cpp src/ui/SettingsStyle.h
+    )
+    target_link_libraries(khat_ui PUBLIC khat_config Qt6::Widgets)
+
+    qt_add_executable(khat-settings src/ui/settings_main.cpp)
+    target_compile_definitions(khat-settings PRIVATE
+        KHAT_VERSION="${PROJECT_VERSION}"
+        KHAT_HAS_CLI=${KHAT_HAS_CLI_VALUE}
+        KHAT_HAS_GUI=${KHAT_HAS_GUI_VALUE}
+    )
+    target_link_libraries(khat-settings PRIVATE khat_ui khat_ipc Qt6::Network)
+
+    qt_add_resources(khat-settings "application-icons"
+        PREFIX "/icons"
+        BASE "assets/icons"
+        FILES
+            assets/icons/khat-16.png
+            assets/icons/khat-22.png
+            assets/icons/khat-24.png
+            assets/icons/khat-32.png
+            assets/icons/khat-48.png
+            assets/icons/khat-64.png
+            assets/icons/khat-128.png
+            assets/icons/khat-256.png
+            assets/icons/khat-512.png
+    )
+    list(APPEND KHAT_OPT_TARGETS khat_ui khat-settings)
+endif()
 
 option(KHAT_OPTIMIZE_RELEASE "Optimize Release binaries for size and enable supported LTO" ON)
 if(KHAT_OPTIMIZE_RELEASE)
@@ -164,7 +220,7 @@ if(KHAT_OPTIMIZE_RELEASE)
     if(NOT KHAT_HAS_IPO)
         message(STATUS "Release LTO unavailable: ${KHAT_IPO_ERROR}")
     endif()
-    foreach(target IN ITEMS khat_config khat_ipc khat_core khat_ui khat khat-settings)
+    foreach(target IN LISTS KHAT_OPT_TARGETS)
         if(KHAT_HAS_IPO)
             set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
         endif()
@@ -178,34 +234,57 @@ if(KHAT_OPTIMIZE_RELEASE)
     endforeach()
 endif()
 
-install(TARGETS khat khat-settings
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+install(TARGETS khatd
+    RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/khat
 )
+if(KHAT_BUILD_CLI)
+    install(TARGETS khat
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+endif()
+if(KHAT_BUILD_GUI)
+    install(TARGETS khat-settings
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+endif()
 
 set(KHAT_DATA_DIR ${CMAKE_CURRENT_BINARY_DIR}/data)
-configure_file(
-    data/khat.desktop.in
-    ${KHAT_DATA_DIR}/khat.desktop
-    @ONLY
-)
 configure_file(
     data/khat.service.in
     ${KHAT_DATA_DIR}/khat.service
     @ONLY
 )
-
-install(FILES ${KHAT_DATA_DIR}/khat.desktop
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
-)
 install(FILES ${KHAT_DATA_DIR}/khat.service
     DESTINATION ${CMAKE_INSTALL_DATADIR}/systemd/user
 )
 
-# Manual page: ${CMAKE_INSTALL_MANDIR}/man1 resolves to share/man/man1 within
-# the per-user prefix, so the page lands in ~/.local/share/man/man1.
-install(FILES data/khat.1
-    DESTINATION ${CMAKE_INSTALL_MANDIR}/man1
-)
+if(KHAT_BUILD_GUI)
+    configure_file(
+        data/khat.desktop.in
+        ${KHAT_DATA_DIR}/khat.desktop
+        @ONLY
+    )
+    install(FILES ${KHAT_DATA_DIR}/khat.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
+    )
+elseif(KHAT_BUILD_CLI)
+    configure_file(
+        data/khat-notify.desktop.in
+        ${KHAT_DATA_DIR}/khat.desktop
+        @ONLY
+    )
+    install(FILES ${KHAT_DATA_DIR}/khat.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
+    )
+endif()
+
+if(KHAT_BUILD_CLI)
+    # Manual page: ${CMAKE_INSTALL_MANDIR}/man1 resolves to share/man/man1 within
+    # the per-user prefix, so the page lands in ~/.local/share/man/man1.
+    install(FILES data/khat.1
+        DESTINATION ${CMAKE_INSTALL_MANDIR}/man1
+    )
+endif()
 
 set(KHAT_ICON_SIZES 16 22 24 32 48 64 128 256 512)
 foreach(icon_size IN LISTS KHAT_ICON_SIZES)

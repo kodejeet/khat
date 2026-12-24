@@ -7,12 +7,15 @@
 #include "sync/SyncScheduler.h"
 #include "sync/SyncService.h"
 
+#include <QHash>
 #include <QList>
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QSet>
 #include <QUrl>
 
+#include <cstdint>
+#include <functional>
 #include <memory>
 
 class AccessTokenProvider;
@@ -30,6 +33,14 @@ struct AppControllerOptions
         QUrl(QStringLiteral("https://gmail.googleapis.com/gmail/v1"));
     bool subscribeToSleep = true;
     std::shared_ptr<QNetworkAccessManager> syncNetwork; // Optional test transport.
+};
+
+struct OAuthClientStatus
+{
+    QString source; // "built-in" or "custom-override"
+    QString path;
+    bool valid = false;
+    QString error;
 };
 
 // Owns the long-lived background application stack. The settings window is
@@ -55,11 +66,47 @@ public:
     // Rebuilds account requests after authorization/token changes.
     void reloadAccounts();
 
+    // Compatibility snapshot/command methods used by SettingsWindow and tests.
+    // DaemonCommandRouter uses the typed methods below for v2 IPC.
     QJsonObject settingsSnapshot();
     void handleSettingsCommand(const QJsonObject &command);
-    bool checkNow(QString *message = nullptr);
+
+    // Typed domain operations (single authoritative daemon state).
+    bool checkNow(QString *message = nullptr, int *code = nullptr);
+    bool checkAccount(const QString &accountId, QString *message = nullptr, int *code = nullptr);
+    bool setMonitoringPaused(bool paused, QString *message = nullptr);
+    bool updateConfigPatch(const QJsonObject &patch, QString *error = nullptr);
+    bool updateAccount(const QString &accountId, const QJsonObject &patch,
+                       QString *error = nullptr, int *code = nullptr);
+    bool removeAccount(const QString &accountId, QString *error = nullptr, int *code = nullptr);
+    bool beginAddAccount(QString *error = nullptr, int *code = nullptr, bool openBrowser = true);
+    bool beginReauthorizeAccount(const QString &accountId, QString *error = nullptr,
+                                 int *code = nullptr, bool openBrowser = true);
+    bool cancelAuthorization(QString *message = nullptr);
+    bool sendTestNotification(std::function<void(bool ok, const QString &error)> callback,
+                              QString *error = nullptr);
+
+    QString resolveAccountId(const QString &selector) const;
+    QString pushStatusForAccount(const QString &accountId) const;
+    bool hasCachedToken(const QString &accountId) const;
+    bool hasPubSubGrant(const QString &accountId) const;
+    bool hasPendingOperation() const;
+    bool isAuthorizing() const;
+    OAuthClientStatus oauthClientStatus() const;
+    static bool validateFiles(const AppPaths &paths, QStringList *errors,
+                              OAuthClientStatus *oauthStatus = nullptr);
+
+    uint64_t configRevision() const { return m_configRevision; }
+    QString accountMessage() const { return m_accountMessage; }
+    bool accountMessageIsError() const { return m_accountMessageIsError; }
+    QString notificationError() const { return m_notificationError; }
+    QString lastNotificationError() const { return m_lastNotificationError; }
+    QString lastAuthorizationUrl() const { return m_lastAuthorizationUrl; }
+    QString pushStatus() const;
+    const AppPaths &paths() const { return m_options.paths; }
 
     bool isSuspended() const { return m_suspended; }
+    bool isMonitoringPaused() const { return m_monitoringPaused; }
     bool isWaitingForAuthorization() const
     {
         return m_accountsAwaitingAuthorization > 0;
@@ -70,6 +117,7 @@ public:
     }
 
     ConfigStore *configStore() { return &m_config; }
+    const ConfigStore *configStore() const { return &m_config; }
     StateDatabase *stateDatabase() { return &m_state; }
     ConnectivityMonitor *connectivityMonitor() { return &m_connectivity; }
     SyncScheduler *scheduler() { return &m_scheduler; }
@@ -85,14 +133,18 @@ signals:
     void addAccountRequested();
     void reauthorizeAccountRequested(const QString &accountId);
     void accountRemoved(const QString &accountId);
+    void authorizationUrlReady(const QUrl &url);
+    void authorizationFinished(const QString &accountId, const QString &email, bool newAccount);
+    void authorizationFailed(const QString &error);
+    void syncBatchFinished();
 
 private:
     void applyConfiguration(const AppConfig &config);
     void setupSleepMonitoring();
     void setupOAuth();
     void updatePush();
+    void clearPushListeners(bool clearHealth);
     void setPushOnline();
-    QString pushStatus() const;
     void logAccountState();
     void requestAddAccount();
     void requestReauthorizeAccount(const QString &accountId);
@@ -121,12 +173,18 @@ private:
     std::unique_ptr<PowerMonitor> m_powerMonitor;
     QList<SyncAccountRequest> m_accountRequests;
     QHash<QString, GmailPush *> m_push;
+    QHash<quint64, std::function<void(bool, const QString &)>> m_pendingTestNotifications;
+    quint64 m_nextTestReceipt = (1ULL << 62);
+    uint64_t m_configRevision = 0;
     QString m_accountMessage;
     QString m_notificationError;
+    QString m_lastNotificationError;
+    QString m_lastAuthorizationUrl;
     bool m_accountMessageIsError = false;
     int m_accountsAwaitingAuthorization = 0;
     bool m_initialized = false;
     bool m_suspended = false;
+    bool m_monitoringPaused = false;
     bool m_checkAfterCurrent = false;
     QSet<QString> m_refreshPending;
     QSet<QString> m_retriedUnauthorized;

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=khat
+Comment=Native notifications for new Gmail inbox messages
+Exec=@CMAKE_INSTALL_FULL_BINDIR@/khat --check-now
+TryExec=@CMAKE_INSTALL_FULL_BINDIR@/khat
+Icon=khat
+NoDisplay=true
+Terminal=false
+X-GNOME-UsesNotifications=true

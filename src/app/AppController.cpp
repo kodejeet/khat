@@ -3,16 +3,21 @@
 #include "app/PowerMonitor.h"
 #include "auth/AccessTokenProvider.h"
 #include "auth/OAuthManager.h"
+#include "config/OAuthClientStore.h"
 #include "gmail/GmailPush.h"
 #include "auth/SecretServiceTokenStore.h"
+#include "ipc/IpcProtocol.h"
 #include "notify/FreedesktopNotificationBackend.h"
 #include "notify/NotificationBackend.h"
+#include "notify/NotificationContent.h"
 #include "notify/NotificationDispatcher.h"
 #include "notify/NotificationService.h"
 
 #include <QDateTime>
 #include <QDebug>
+#include <QFileInfo>
 #include <QJsonArray>
+#include <QJsonValue>
 
 #include <algorithm>
 #include <utility>
@@ -68,18 +73,47 @@ AppController::AppController(
     m_dispatcher = std::make_unique<NotificationDispatcher>(
         &m_sync, m_notificationService.get(), &m_state);
 
+    connect(m_notificationService.get(), &NotificationService::resolved, this,
+            [this](quint64 receipt, bool accepted, bool) {
+                if (m_pendingTestNotifications.contains(receipt)) {
+                    auto callback = m_pendingTestNotifications.take(receipt);
+                    if (accepted) {
+                        m_lastNotificationError.clear();
+                        if (callback) {
+                            callback(true, QString());
+                        }
+                    } else {
+                        const QString err = m_lastNotificationError.isEmpty()
+                            ? QStringLiteral("Notification server did not accept the test alert.")
+                            : m_lastNotificationError;
+                        if (callback) {
+                            callback(false, err);
+                        }
+                    }
+                    emit settingsChanged();
+                } else if (accepted && !m_lastNotificationError.isEmpty()) {
+                    m_lastNotificationError.clear();
+                    emit settingsChanged();
+                }
+            });
     connect(m_notificationService.get(), &NotificationService::notificationFailed,
-            this, [](const QString &error) {
-                qWarning().noquote() << "Notification delivery failed:" << error;
+            this, [this](const QString &error) {
+                m_lastNotificationError = error.simplified().left(500);
+                qWarning().noquote() << "Notification delivery failed:" << m_lastNotificationError;
+                emit settingsChanged();
             });
     connect(m_notificationService.get(), &NotificationService::urlOpenFailed, this,
-            [] {
-                qWarning().noquote()
-                    << "Could not open the Gmail message in a browser.";
+            [this] {
+                m_lastNotificationError =
+                    QStringLiteral("Could not open the Gmail message in a browser.");
+                qWarning().noquote() << m_lastNotificationError;
+                emit settingsChanged();
             });
     connect(m_dispatcher.get(), &NotificationDispatcher::notificationFailed, this,
-            [](const QString &, const QString &, const QString &error) {
-                qWarning().noquote() << "Notification could not be prepared:" << error;
+            [this](const QString &, const QString &, const QString &error) {
+                m_lastNotificationError = error.simplified().left(500);
+                qWarning().noquote() << "Notification could not be prepared:" << m_lastNotificationError;
+                emit settingsChanged();
             });
 }
 
@@ -128,12 +162,15 @@ bool AppController::initialize(QString *error)
                 if (!online) {
                     m_queuedAccountChecks.clear();
                 }
-                setPushOnline();
+                if (!m_monitoringPaused) {
+                    setPushOnline();
+                }
             });
     m_dispatcher->setConfig(m_config.config().notifications);
 
     connect(&m_scheduler, &SyncScheduler::checkFinished, this, [this] {
-        if (m_suspended) {
+        emit syncBatchFinished();
+        if (m_suspended || m_monitoringPaused) {
             if (m_scheduler.isRunning() && !m_scheduler.isCheckRunning()) {
                 m_scheduler.stop();
             }
@@ -187,17 +224,28 @@ void AppController::shutdown()
     if (!m_initialized) {
         return;
     }
-    const auto pushIds = m_push.keys();
-    qDeleteAll(m_push);
-    m_push.clear();
+    clearPushListeners(true);
     m_scheduler.stop();
-    for (const QString &id : pushIds) {
-        m_scheduler.setAccountPushHealthy(id, false);
+    for (const auto &request : std::as_const(m_accountRequests)) {
+        m_sync.cancelAccount(request.accountId);
     }
+    m_pendingTestNotifications.clear();
     m_queuedAccountChecks.clear();
     m_checkAfterCurrent = false;
     emit stopping();
     m_initialized = false;
+}
+
+void AppController::clearPushListeners(bool clearHealth)
+{
+    const auto pushIds = m_push.keys();
+    qDeleteAll(m_push);
+    m_push.clear();
+    if (clearHealth) {
+        for (const QString &id : pushIds) {
+            m_scheduler.setAccountPushHealthy(id, false);
+        }
+    }
 }
 
 void AppController::reloadAccounts()
@@ -257,10 +305,21 @@ void AppController::setupOAuth()
                     true);
             });
     connect(manager, &OAuthManager::authorizationStarted, this, [this] {
+        m_lastAuthorizationUrl.clear();
         showAccountMessage(
             QStringLiteral("Waiting for Google authorization in your browser..."));
     });
-    connect(manager, &OAuthManager::authorizationBusyChanged, this, &AppController::settingsChanged);
+    connect(manager, &OAuthManager::authorizationUrlReady, this, [this](const QUrl &url) {
+        m_lastAuthorizationUrl = url.toString(QUrl::FullyEncoded);
+        emit authorizationUrlReady(url);
+        emit settingsChanged();
+    });
+    connect(manager, &OAuthManager::authorizationBusyChanged, this, [this](bool busy) {
+        if (!busy) {
+            m_lastAuthorizationUrl.clear();
+        }
+        emit settingsChanged();
+    });
     connect(manager, &OAuthManager::authorizationFinished, this,
             &AppController::handleAuthorizationFinished);
     connect(manager, &OAuthManager::authorizationFailed, this,
@@ -268,7 +327,8 @@ void AppController::setupOAuth()
     connect(manager, &OAuthManager::authorizationRequired, this,
             &AppController::handleAuthorizationRequired);
     connect(manager, &OAuthManager::tokenRefreshed, this, [this](const QString &accountId) {
-        if (m_refreshPending.remove(accountId) && !m_suspended && m_scheduler.isRunning()) {
+        if (m_refreshPending.remove(accountId) && !m_suspended && !m_monitoringPaused
+            && m_scheduler.isRunning()) {
             m_retriedUnauthorized.insert(accountId);
             requestAccountCheck(accountId);
         }
@@ -334,30 +394,137 @@ void AppController::logAccountState()
 
 void AppController::requestAddAccount()
 {
-    emit addAccountRequested();
-    if (!m_oauthManager) {
-        showAccountMessage(
-            QStringLiteral("Google authorization is not available in this instance."), true);
-        return;
-    }
-    if (m_oauthManager->beginAddAccount()) {
-        showAccountMessage(
-            QStringLiteral("Waiting for Google authorization in your browser..."));
-    }
+    beginAddAccount(nullptr, nullptr, true);
 }
 
 void AppController::requestReauthorizeAccount(const QString &accountId)
 {
+    beginReauthorizeAccount(accountId, nullptr, nullptr, true);
+}
+
+bool AppController::beginAddAccount(QString *error, int *code, bool openBrowser)
+{
+    emit addAccountRequested();
+    if (!m_oauthManager) {
+        const QString msg = QStringLiteral("Google authorization is not available in this instance.");
+        if (error) {
+            *error = msg;
+        }
+        if (code) {
+            *code = static_cast<int>(Ipc::ExitCode::Unavailable);
+        }
+        showAccountMessage(msg, true);
+        return false;
+    }
+    if (m_oauthManager->isAuthorizing()) {
+        const QString msg = QStringLiteral("A Google authorization is already in progress.");
+        if (error) {
+            *error = msg;
+        }
+        if (code) {
+            *code = static_cast<int>(Ipc::ExitCode::Busy);
+        }
+        showAccountMessage(msg, true);
+        return false;
+    }
+    if (!openBrowser) {
+        m_oauthManager->setBrowserOpener([](const QUrl &) { return true; });
+    }
+    const bool started = m_oauthManager->beginAddAccount();
+    if (!openBrowser) {
+        m_oauthManager->setBrowserOpener({});
+    }
+    if (!started) {
+        if (error && error->isEmpty()) {
+            *error = m_accountMessage.isEmpty()
+                ? QStringLiteral("Could not start Google authorization.")
+                : m_accountMessage;
+        }
+        if (code) {
+            *code = static_cast<int>(Ipc::ExitCode::AuthRequired);
+        }
+        return false;
+    }
+    showAccountMessage(openBrowser
+                           ? QStringLiteral("Waiting for Google authorization in your browser...")
+                           : QStringLiteral("Open the authorization URL to complete sign-in."));
+    return true;
+}
+
+bool AppController::beginReauthorizeAccount(const QString &accountId, QString *error,
+                                            int *code, bool openBrowser)
+{
     emit reauthorizeAccountRequested(accountId);
     if (!m_oauthManager) {
-        showAccountMessage(
-            QStringLiteral("Google authorization is not available in this instance."), true);
-        return;
+        const QString msg = QStringLiteral("Google authorization is not available in this instance.");
+        if (error) {
+            *error = msg;
+        }
+        if (code) {
+            *code = static_cast<int>(Ipc::ExitCode::Unavailable);
+        }
+        showAccountMessage(msg, true);
+        return false;
     }
-    if (m_oauthManager->beginReauthorizeAccount(accountId)) {
-        showAccountMessage(
-            QStringLiteral("Waiting for Google authorization in your browser..."));
+    if (emailForAccount(accountId).isEmpty()) {
+        const QString msg = QStringLiteral("Account not found.");
+        if (error) {
+            *error = msg;
+        }
+        if (code) {
+            *code = static_cast<int>(Ipc::ExitCode::Error);
+        }
+        showAccountMessage(msg, true);
+        return false;
     }
+    if (m_oauthManager->isAuthorizing()) {
+        const QString msg = QStringLiteral("A Google authorization is already in progress.");
+        if (error) {
+            *error = msg;
+        }
+        if (code) {
+            *code = static_cast<int>(Ipc::ExitCode::Busy);
+        }
+        showAccountMessage(msg, true);
+        return false;
+    }
+    if (!openBrowser) {
+        m_oauthManager->setBrowserOpener([](const QUrl &) { return true; });
+    }
+    const bool started = m_oauthManager->beginReauthorizeAccount(accountId);
+    if (!openBrowser) {
+        m_oauthManager->setBrowserOpener({});
+    }
+    if (!started) {
+        if (error && error->isEmpty()) {
+            *error = m_accountMessage.isEmpty()
+                ? QStringLiteral("Could not start Google reauthorization.")
+                : m_accountMessage;
+        }
+        if (code) {
+            *code = static_cast<int>(Ipc::ExitCode::AuthRequired);
+        }
+        return false;
+    }
+    showAccountMessage(openBrowser
+                           ? QStringLiteral("Waiting for Google authorization in your browser...")
+                           : QStringLiteral("Open the authorization URL to complete reauthorization."));
+    return true;
+}
+
+bool AppController::cancelAuthorization(QString *message)
+{
+    if (!m_oauthManager || !m_oauthManager->isAuthorizing()) {
+        if (message) {
+            *message = QStringLiteral("No authorization is currently in progress.");
+        }
+        return false;
+    }
+    m_oauthManager->cancelAuthorization();
+    if (message) {
+        *message = QStringLiteral("Google authorization cancelled.");
+    }
+    return true;
 }
 
 void AppController::handleAccountRemoval(const QString &accountId)
@@ -411,6 +578,7 @@ void AppController::handleAuthorizationFinished(const QString &accountId,
         return;
     }
 
+    ++m_configRevision;
     if (m_oauthManager) {
         m_oauthManager->setAccounts(config.accounts);
     }
@@ -420,6 +588,7 @@ void AppController::handleAuthorizationFinished(const QString &accountId,
                              << stateError;
     }
     applyConfiguration(config);
+    emit authorizationFinished(accountId, email, added);
     emit settingsChanged();
     if (added) {
         showAccountMessage(QStringLiteral("Added %1. The first synchronization runs "
@@ -434,6 +603,7 @@ void AppController::handleAuthorizationFailed(const QString &error)
 {
     qWarning().noquote() << "Google authorization failed:" << error;
     showAccountMessage(QStringLiteral("Google authorization failed: %1").arg(error), true);
+    emit authorizationFailed(error);
 }
 
 void AppController::handleAuthorizationRequired(const QString &accountId,
@@ -447,17 +617,16 @@ void AppController::handleAuthorizationRequired(const QString &accountId,
     QString stateError;
     if (!m_state.markSyncError(
             accountId, QDateTime::currentSecsSinceEpoch(),
-            QStringLiteral("Google authorization expired. Select the account under "
-                           "Accounts and use Reauthorize to sign in again. %1")
-                .arg(error),
+            QStringLiteral("Google authorization expired. Reauthorize %1 to resume checks. %2")
+                .arg(accountLabel, error),
             &stateError)) {
         qWarning().noquote() << "Could not record the authorization error:" << stateError;
     }
     applyConfiguration(m_config.config());
     emit settingsChanged();
     showAccountMessage(
-        QStringLiteral("Google authorization for %1 expired. Select the account in the "
-                       "Accounts tab and use Reauthorize to sign in again. (%2)")
+        QStringLiteral("Google authorization for %1 expired. Reauthorize this account "
+                       "to resume checks. (%2)")
             .arg(accountLabel, error),
         true);
 }
@@ -559,6 +728,17 @@ void AppController::applyConfiguration(const AppConfig &config)
         }
     }
     m_accountsAwaitingAuthorization = missingTokens;
+
+    if (m_monitoringPaused) {
+        m_checkAfterCurrent = false;
+        m_queuedAccountChecks.clear();
+        clearPushListeners(true);
+        if (m_scheduler.isRunning()) {
+            m_scheduler.stop();
+        }
+        return;
+    }
+
     updatePush();
 
     if (requests.isEmpty()) {
@@ -591,6 +771,10 @@ void AppController::applyConfiguration(const AppConfig &config)
 
 void AppController::updatePush()
 {
+    if (m_monitoringPaused) {
+        clearPushListeners(true);
+        return;
+    }
     const auto &config = m_config.config();
     QSet<QString> keep;
     QSet<QString> fallbackChecks;
@@ -666,7 +850,7 @@ void AppController::updatePush()
 
 void AppController::requestAccountCheck(const QString &accountId)
 {
-    if (!m_initialized || m_suspended || !m_connectivity.isOnline()
+    if (!m_initialized || m_suspended || m_monitoringPaused || !m_connectivity.isOnline()
         || m_oauthInitialLoadPending || !m_scheduler.isRunning()) {
         return;
     }
@@ -688,8 +872,62 @@ void AppController::requestAccountCheck(const QString &accountId)
 
 void AppController::setPushOnline()
 {
-    for (auto *listener : std::as_const(m_push))
-        listener->setOnline(!m_suspended && m_connectivity.isOnline());
+    const bool online = !m_suspended && !m_monitoringPaused && m_connectivity.isOnline();
+    for (auto *listener : std::as_const(m_push)) {
+        listener->setOnline(online);
+    }
+}
+
+QString AppController::pushStatusForAccount(const QString &accountId) const
+{
+    const auto &config = m_config.config();
+    const AccountConfig *found = nullptr;
+    for (const auto &account : config.accounts) {
+        if (account.id == accountId) {
+            found = &account;
+            break;
+        }
+    }
+    if (!found || found->pubsubTopic.isEmpty()) {
+        return QString();
+    }
+    if (!found->enabled) {
+        return QStringLiteral("Disabled");
+    }
+    if (!config.notifications.enabled) {
+        return QStringLiteral("Notifications disabled");
+    }
+    if (m_monitoringPaused) {
+        return QStringLiteral("Paused (monitoring paused)");
+    }
+    auto *listener = m_push.value(accountId);
+    if (!listener) {
+        return m_tokenProvider->hasPubSubGrant(accountId)
+            ? QStringLiteral("Paused")
+            : QStringLiteral("Reauthorize for Pub/Sub");
+    }
+    return listener->status();
+}
+
+bool AppController::hasCachedToken(const QString &accountId) const
+{
+    QString token;
+    return m_tokenProvider && m_tokenProvider->accessToken(accountId, &token) && !token.isEmpty();
+}
+
+bool AppController::hasPubSubGrant(const QString &accountId) const
+{
+    return m_tokenProvider && m_tokenProvider->hasPubSubGrant(accountId);
+}
+
+bool AppController::hasPendingOperation() const
+{
+    return isAuthorizing();
+}
+
+bool AppController::isAuthorizing() const
+{
+    return m_oauthManager && m_oauthManager->isAuthorizing();
 }
 
 QString AppController::pushStatus() const
@@ -697,12 +935,13 @@ QString AppController::pushStatus() const
     QStringList states;
     const auto &config = m_config.config();
     for (const auto &account : config.accounts) {
-        if (!account.enabled || account.pubsubTopic.isEmpty() || !config.notifications.enabled)
+        if (!account.enabled || account.pubsubTopic.isEmpty() || !config.notifications.enabled) {
             continue;
-        auto *listener = m_push.value(account.id);
-        const auto status = listener ? listener->status() : QStringLiteral("Reauthorize for Pub/Sub");
-        if (!states.contains(status))
+        }
+        const auto status = pushStatusForAccount(account.id);
+        if (!status.isEmpty() && !states.contains(status)) {
             states.append(status);
+        }
     }
     return states.join(QStringLiteral(", "));
 }
@@ -728,6 +967,11 @@ void AppController::resume()
         return;
     }
     m_suspended = false;
+    if (m_monitoringPaused) {
+        qInfo().noquote() << "Session resumed; monitoring remains paused.";
+        emit settingsChanged();
+        return;
+    }
     setPushOnline();
     if (!m_initialized || m_accountRequests.isEmpty()) {
         return;
@@ -740,85 +984,565 @@ void AppController::resume()
     qInfo().noquote() << "Session resumed; polling resumed.";
 }
 
-bool AppController::checkNow(QString *message)
+bool AppController::setMonitoringPaused(bool paused, QString *message)
 {
-    auto setMessage = [message](const QString &text) {
+    if (m_monitoringPaused == paused) {
+        if (message) {
+            *message = paused ? QStringLiteral("Monitoring is already paused.")
+                              : QStringLiteral("Monitoring is already active.");
+        }
+        return true;
+    }
+    m_monitoringPaused = paused;
+    if (paused) {
+        m_queuedAccountChecks.clear();
+        m_checkAfterCurrent = false;
+        clearPushListeners(true);
+        m_scheduler.stop();
+        // Cancel in-flight syncs immediately so pausing guarantees no further
+        // Gmail requests or notifications until explicitly resumed.
+        for (const auto &request : std::as_const(m_accountRequests)) {
+            m_sync.cancelAccount(request.accountId);
+        }
+        if (message) {
+            *message = QStringLiteral("Background monitoring paused.");
+        }
+    } else {
+        if (m_initialized) {
+            applyConfiguration(m_config.config());
+        }
+        if (message) {
+            *message = QStringLiteral("Background monitoring resumed.");
+        }
+    }
+    emit settingsChanged();
+    return true;
+}
+
+bool AppController::checkNow(QString *message, int *code)
+{
+    auto setResult = [message, code](const QString &text, Ipc::ExitCode exitCode) {
         if (message) {
             *message = text;
+        }
+        if (code) {
+            *code = static_cast<int>(exitCode);
         }
     };
 
     if (!m_initialized) {
-        setMessage(QStringLiteral("The notifier is not initialized."));
+        setResult(QStringLiteral("The notifier is not initialized."), Ipc::ExitCode::Unavailable);
+        return false;
+    }
+    if (m_monitoringPaused) {
+        setResult(QStringLiteral("Monitoring is paused. Resume monitoring first."),
+                  Ipc::ExitCode::Busy);
         return false;
     }
     if (m_suspended) {
-        setMessage(QStringLiteral("The session is suspended."));
+        setResult(QStringLiteral("The session is suspended."), Ipc::ExitCode::Busy);
         return false;
     }
     if (m_oauthInitialLoadPending) {
-        // Tokens load asynchronously from Secret Service; do not refuse the
-        // request, run it as soon as the load completes.
-        // applyConfiguration starts the first check after loading.
-        setMessage(QStringLiteral("Gmail check will run as soon as the saved "
-                                  "authorizations finish loading."));
+        setResult(QStringLiteral("Gmail check will run as soon as the saved "
+                                 "authorizations finish loading."),
+                  Ipc::ExitCode::Ok);
         return true;
     }
     if (m_accountRequests.isEmpty()) {
-        setMessage(QStringLiteral("No authorized accounts are available. Add or "
-                                  "reauthorize an account first."));
+        setResult(QStringLiteral("No authorized accounts are available. Add or "
+                                 "reauthorize an account first."),
+                  Ipc::ExitCode::AuthRequired);
         return false;
     }
     if (m_scheduler.isCheckRunning()) {
         m_checkAfterCurrent = true;
-        setMessage(QStringLiteral("A Gmail check is queued after the current one."));
+        setResult(QStringLiteral("A Gmail check is queued after the current one."),
+                  Ipc::ExitCode::Ok);
         return true;
     }
     if (!m_connectivity.isOnline()) {
-        setMessage(QStringLiteral("The computer is offline. The check will run after "
-                                  "reconnection."));
+        setResult(QStringLiteral("The computer is offline. The check will run after "
+                                 "reconnection."),
+                  Ipc::ExitCode::Offline);
         return false;
     }
     if (!m_scheduler.isRunning()) {
         if (!m_scheduler.start()) {
-            setMessage(QStringLiteral("A Gmail check could not be started."));
+            setResult(QStringLiteral("A Gmail check could not be started."), Ipc::ExitCode::Error);
             return false;
         }
-        setMessage(QStringLiteral("Gmail check started."));
+        setResult(QStringLiteral("Gmail check started."), Ipc::ExitCode::Ok);
         return true;
     }
     if (!m_scheduler.checkNow()) {
-        setMessage(QStringLiteral("A Gmail check could not be started."));
+        setResult(QStringLiteral("A Gmail check could not be started."), Ipc::ExitCode::Error);
         return false;
     }
-    setMessage(QStringLiteral("Gmail check started."));
+    setResult(QStringLiteral("Gmail check started."), Ipc::ExitCode::Ok);
     return true;
+}
+
+bool AppController::checkAccount(const QString &accountId, QString *message, int *code)
+{
+    auto setResult = [message, code](const QString &text, Ipc::ExitCode exitCode) {
+        if (message) {
+            *message = text;
+        }
+        if (code) {
+            *code = static_cast<int>(exitCode);
+        }
+    };
+
+    if (!m_initialized) {
+        setResult(QStringLiteral("The notifier is not initialized."), Ipc::ExitCode::Unavailable);
+        return false;
+    }
+    if (m_monitoringPaused) {
+        setResult(QStringLiteral("Monitoring is paused. Resume monitoring first."),
+                  Ipc::ExitCode::Busy);
+        return false;
+    }
+    if (m_suspended) {
+        setResult(QStringLiteral("The session is suspended."), Ipc::ExitCode::Busy);
+        return false;
+    }
+    const QString email = emailForAccount(accountId);
+    if (email.isEmpty()) {
+        setResult(QStringLiteral("Account not found."), Ipc::ExitCode::Error);
+        return false;
+    }
+    const bool authorized = std::any_of(
+        m_accountRequests.cbegin(), m_accountRequests.cend(),
+        [&](const SyncAccountRequest &req) { return req.accountId == accountId; });
+    if (!authorized) {
+        setResult(QStringLiteral("Account %1 is disabled or not authorized.").arg(email),
+                  Ipc::ExitCode::AuthRequired);
+        return false;
+    }
+    if (!m_connectivity.isOnline()) {
+        setResult(QStringLiteral("The computer is offline. The check will run after reconnection."),
+                  Ipc::ExitCode::Offline);
+        return false;
+    }
+    if (m_scheduler.isCheckRunning()) {
+        m_queuedAccountChecks.insert(accountId);
+        setResult(QStringLiteral("Check for %1 queued after the current check.").arg(email),
+                  Ipc::ExitCode::Ok);
+        return true;
+    }
+    if (!m_scheduler.isRunning() && !m_scheduler.start()) {
+        setResult(QStringLiteral("Could not start Gmail check."), Ipc::ExitCode::Error);
+        return false;
+    }
+    if (m_scheduler.isCheckRunning()) {
+        // start() launched a full check; ensure account isn't missed.
+        setResult(QStringLiteral("Gmail check started for %1.").arg(email), Ipc::ExitCode::Ok);
+        return true;
+    }
+    if (!m_scheduler.checkAccount(accountId)) {
+        setResult(QStringLiteral("Could not start Gmail check for %1.").arg(email),
+                  Ipc::ExitCode::Error);
+        return false;
+    }
+    setResult(QStringLiteral("Gmail check started for %1.").arg(email), Ipc::ExitCode::Ok);
+    return true;
+}
+
+bool AppController::updateConfigPatch(const QJsonObject &patch, QString *error)
+{
+    if (!m_initialized) {
+        if (error) {
+            *error = QStringLiteral("The notifier is not initialized.");
+        }
+        return false;
+    }
+    if (patch.isEmpty()) {
+        if (error) {
+            *error = QStringLiteral("Configuration patch is empty.");
+        }
+        return false;
+    }
+
+    QJsonObject merged = appConfigToJson(m_config.config());
+    for (auto it = patch.constBegin(); it != patch.constEnd(); ++it) {
+        if (it.key() == QStringLiteral("run_in_background")) {
+            if (!it.value().isBool()) {
+                m_notificationError = QStringLiteral("run_in_background must be a boolean.");
+                if (error) {
+                    *error = m_notificationError;
+                }
+                emit settingsChanged();
+                return false;
+            }
+            merged.insert(QStringLiteral("run_in_background"), it.value());
+        } else if (it.key() == QStringLiteral("notifications")) {
+            if (!it.value().isObject()) {
+                m_notificationError = QStringLiteral("notifications must be an object.");
+                if (error) {
+                    *error = m_notificationError;
+                }
+                emit settingsChanged();
+                return false;
+            }
+            QJsonObject notifyObj = merged.value(QStringLiteral("notifications")).toObject();
+            const QJsonObject notifyPatch = it.value().toObject();
+            if (notifyPatch.isEmpty()) {
+                m_notificationError = QStringLiteral("Notification patch is empty.");
+                if (error) {
+                    *error = m_notificationError;
+                }
+                emit settingsChanged();
+                return false;
+            }
+            static const QSet<QString> allowedNotifyKeys{
+                QStringLiteral("enabled"),
+                QStringLiteral("show_preview"),
+                QStringLiteral("include_updates"),
+                QStringLiteral("poll_interval_minutes"),
+            };
+            for (auto nit = notifyPatch.constBegin(); nit != notifyPatch.constEnd(); ++nit) {
+                if (!allowedNotifyKeys.contains(nit.key())) {
+                    m_notificationError =
+                        QStringLiteral("Unknown notification setting: %1.").arg(nit.key());
+                    if (error) {
+                        *error = m_notificationError;
+                    }
+                    emit settingsChanged();
+                    return false;
+                }
+                notifyObj.insert(nit.key(), nit.value());
+            }
+            merged.insert(QStringLiteral("notifications"), notifyObj);
+        } else {
+            m_notificationError = QStringLiteral("Unknown configuration setting: %1.").arg(it.key());
+            if (error) {
+                *error = m_notificationError;
+            }
+            emit settingsChanged();
+            return false;
+        }
+    }
+
+    AppConfig updated;
+    QStringList errors;
+    if (!appConfigFromJson(merged, &updated, &errors)) {
+        m_notificationError = errors.join(QStringLiteral(" "));
+        if (error) {
+            *error = m_notificationError;
+        }
+        emit settingsChanged();
+        return false;
+    }
+
+    QString saveError;
+    if (!m_config.save(updated, &saveError)) {
+        m_notificationError = saveError;
+        if (error) {
+            *error = saveError;
+        }
+        emit settingsChanged();
+        return false;
+    }
+
+    ++m_configRevision;
+    m_notificationError.clear();
+    applyConfiguration(updated);
+    emit settingsChanged();
+    return true;
+}
+
+bool AppController::updateAccount(const QString &accountId, const QJsonObject &patch,
+                                  QString *error, int *code)
+{
+    auto fail = [this, error, code](const QString &msg, Ipc::ExitCode exitCode) {
+        if (error) {
+            *error = msg;
+        }
+        if (code) {
+            *code = static_cast<int>(exitCode);
+        }
+        showAccountMessage(msg, true);
+        return false;
+    };
+
+    if (!m_initialized) {
+        return fail(QStringLiteral("The notifier is not initialized."), Ipc::ExitCode::Unavailable);
+    }
+    AppConfig config = m_config.config();
+    int idx = -1;
+    for (int i = 0; i < config.accounts.size(); ++i) {
+        if (config.accounts.at(i).id == accountId) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx < 0) {
+        return fail(QStringLiteral("Account not found."), Ipc::ExitCode::Error);
+    }
+    if (patch.isEmpty()) {
+        return fail(QStringLiteral("No account changes provided."), Ipc::ExitCode::Usage);
+    }
+
+    AccountConfig &account = config.accounts[idx];
+    for (auto it = patch.constBegin(); it != patch.constEnd(); ++it) {
+        if (it.key() == QStringLiteral("enabled")) {
+            if (!it.value().isBool()) {
+                return fail(QStringLiteral("enabled must be a boolean."), Ipc::ExitCode::Usage);
+            }
+            account.enabled = it.value().toBool();
+        } else if (it.key() == QStringLiteral("display_name")) {
+            if (!it.value().isString()) {
+                return fail(QStringLiteral("display_name must be a string."), Ipc::ExitCode::Usage);
+            }
+            account.displayName = it.value().toString().trimmed();
+        } else if (it.key() == QStringLiteral("pubsub_topic")) {
+            if (it.value().isNull()) {
+                account.pubsubTopic.clear();
+            } else if (it.value().isString()) {
+                account.pubsubTopic = it.value().toString().trimmed();
+            } else {
+                return fail(QStringLiteral("pubsub_topic must be a string or null."),
+                            Ipc::ExitCode::Usage);
+            }
+        } else if (it.key() == QStringLiteral("pubsub_subscription")) {
+            if (it.value().isNull()) {
+                account.pubsubSubscription.clear();
+            } else if (it.value().isString()) {
+                account.pubsubSubscription = it.value().toString().trimmed();
+            } else {
+                return fail(QStringLiteral("pubsub_subscription must be a string or null."),
+                            Ipc::ExitCode::Usage);
+            }
+        } else {
+            return fail(QStringLiteral("Unknown account setting: %1.").arg(it.key()),
+                        Ipc::ExitCode::Usage);
+        }
+    }
+
+    const QStringList errors = validateAppConfig(config);
+    if (!errors.isEmpty()) {
+        return fail(errors.join(QStringLiteral(" ")), Ipc::ExitCode::ConfigError);
+    }
+    QString saveError;
+    if (!m_config.save(config, &saveError)) {
+        return fail(saveError, Ipc::ExitCode::ConfigError);
+    }
+    ++m_configRevision;
+    applyConfiguration(config);
+    emit settingsChanged();
+    return true;
+}
+
+bool AppController::removeAccount(const QString &accountId, QString *error, int *code)
+{
+    auto fail = [this, error, code](const QString &msg, Ipc::ExitCode exitCode) {
+        if (error) {
+            *error = msg;
+        }
+        if (code) {
+            *code = static_cast<int>(exitCode);
+        }
+        showAccountMessage(msg, true);
+        return false;
+    };
+
+    if (!m_initialized) {
+        return fail(QStringLiteral("The notifier is not initialized."), Ipc::ExitCode::Unavailable);
+    }
+    if (accountId.isEmpty()) {
+        return fail(QStringLiteral("Account ID is required."), Ipc::ExitCode::Usage);
+    }
+    if (m_oauthManager && m_oauthManager->isAuthorizing()) {
+        return fail(QStringLiteral("Cannot remove an account while Google authorization is in progress."),
+                    Ipc::ExitCode::Busy);
+    }
+    AppConfig config = m_config.config();
+    if (!config.accounts.removeIf([&](const auto &a) { return a.id == accountId; })) {
+        return fail(QStringLiteral("Account not found."), Ipc::ExitCode::Error);
+    }
+    QString saveError;
+    if (!m_config.save(config, &saveError)) {
+        return fail(saveError, Ipc::ExitCode::ConfigError);
+    }
+    ++m_configRevision;
+    applyConfiguration(config);
+    handleAccountRemoval(accountId);
+    QString stateError;
+    if (!m_state.deleteAccount(accountId, &stateError)) {
+        showAccountMessage(stateError, true);
+    }
+    emit settingsChanged();
+    return true;
+}
+
+bool AppController::sendTestNotification(
+    std::function<void(bool ok, const QString &error)> callback, QString *error)
+{
+    if (!m_initialized || !m_notificationService) {
+        if (error) {
+            *error = QStringLiteral("Notification service is unavailable.");
+        }
+        return false;
+    }
+    NotificationContent content;
+    content.messageId = QStringLiteral("khat-test-notification");
+    content.url = QStringLiteral("https://mail.google.com/mail/u/0/#inbox");
+    content.summary = QStringLiteral("khat");
+    content.body = notificationEscapeMarkup(
+        QStringLiteral("Test notification — desktop alerts are working."));
+    content.actionLabel = QStringLiteral("Open Gmail");
+    content.urgency = 1;
+    content.receipt = ++m_nextTestReceipt;
+
+    m_pendingTestNotifications.insert(content.receipt, std::move(callback));
+    QString notifyError;
+    if (!m_notificationService->notify(content, &notifyError)) {
+        m_pendingTestNotifications.remove(content.receipt);
+        m_lastNotificationError = notifyError.simplified().left(500);
+        if (error) {
+            *error = m_lastNotificationError;
+        }
+        emit settingsChanged();
+        return false;
+    }
+    return true;
+}
+
+QString AppController::resolveAccountId(const QString &selector) const
+{
+    const QString trimmed = selector.trimmed();
+    if (trimmed.isEmpty()) {
+        return QString();
+    }
+    const QString lowered = trimmed.toCaseFolded();
+    const auto &accounts = m_config.config().accounts;
+    for (const AccountConfig &account : accounts) {
+        if (account.id == trimmed || account.email.toCaseFolded() == lowered) {
+            return account.id;
+        }
+    }
+    QString prefixMatch;
+    int prefixHits = 0;
+    for (const AccountConfig &account : accounts) {
+        if (account.id.startsWith(trimmed)) {
+            prefixMatch = account.id;
+            ++prefixHits;
+        }
+    }
+    return prefixHits == 1 ? prefixMatch : QString();
+}
+
+OAuthClientStatus AppController::oauthClientStatus() const
+{
+    OAuthClientStatus status;
+    const QString overridePath = m_options.paths.oauthClientFile;
+    if (overridePath.isEmpty() || !QFileInfo::exists(overridePath)) {
+        status.source = QStringLiteral("built-in");
+        const QStringList errors = validateOAuthClientConfig(builtInOAuthClientConfig());
+        status.valid = errors.isEmpty();
+        if (!status.valid) {
+            status.error = errors.join(QStringLiteral(" "));
+        }
+        return status;
+    }
+    status.source = QStringLiteral("custom-override");
+    status.path = overridePath;
+    OAuthClientStore store(overridePath);
+    QString err;
+    status.valid = store.load(&err);
+    status.error = err;
+    return status;
+}
+
+bool AppController::validateFiles(const AppPaths &paths, QStringList *errors,
+                                  OAuthClientStatus *oauthStatus)
+{
+    QStringList allErrors;
+    ConfigStore configStore(paths.configFile);
+    QString configErr;
+    if (!configStore.load(&configErr)) {
+        allErrors << QStringLiteral("config.json: %1").arg(configErr);
+    }
+
+    OAuthClientStatus client;
+    if (paths.oauthClientFile.isEmpty() || !QFileInfo::exists(paths.oauthClientFile)) {
+        client.source = QStringLiteral("built-in");
+        const QStringList clientErrors = validateOAuthClientConfig(builtInOAuthClientConfig());
+        client.valid = clientErrors.isEmpty();
+        client.error = clientErrors.join(QStringLiteral(" "));
+    } else {
+        client.source = QStringLiteral("custom-override");
+        client.path = paths.oauthClientFile;
+        OAuthClientStore store(paths.oauthClientFile);
+        QString clientErr;
+        client.valid = store.load(&clientErr);
+        client.error = clientErr;
+    }
+    if (!client.valid) {
+        allErrors << QStringLiteral("oauth-client: %1").arg(client.error);
+    }
+    if (oauthStatus) {
+        *oauthStatus = client;
+    }
+    if (errors) {
+        *errors = allErrors;
+    }
+    return allErrors.isEmpty();
 }
 
 QJsonObject AppController::settingsSnapshot()
 {
-    // Never serialize the scheduler's requests. They carry bearer tokens.
+    // Never serialize the scheduler's requests or OAuth tokens/secrets.
     QJsonArray states;
     for (const auto &state : m_state.accountStates()) {
-        states.append(QJsonObject{{"id", state.accountId}, {"last", state.lastSyncEpoch},
-                                  {"baseline", state.baselineDone},
-                                  {"error", state.lastError.left(500)}});
+        states.append(QJsonObject{
+            {"id", state.accountId},
+            {"last", state.lastSyncEpoch},
+            {"lastAttempt", state.lastAttemptEpoch},
+            {"baseline", state.baselineDone},
+            {"historyId", state.historyId},
+            {"push", pushStatusForAccount(state.accountId)},
+            {"pushHealthy", m_scheduler.isAccountPushHealthy(state.accountId)},
+            {"hasPubSubGrant", hasPubSubGrant(state.accountId)},
+            {"authorized", hasCachedToken(state.accountId)},
+            {"nextDue", m_scheduler.accountNextCheckEpoch(state.accountId)},
+            {"error", state.lastError.left(500)},
+        });
     }
-    return {{"version", 1}, {"config", appConfigToJson(m_config.config())},
-            {"states", states}, {"busy", m_oauthManager && m_oauthManager->isAuthorizing()},
-            {"message", m_accountMessage.left(1024)}, {"error", m_accountMessageIsError},
+    const OAuthClientStatus client = oauthClientStatus();
+    return {{"version", 1},
+            {"revision", static_cast<qint64>(m_configRevision)},
+            {"config", appConfigToJson(m_config.config())},
+            {"states", states},
+            {"busy", isAuthorizing()},
+            {"authUrl", m_lastAuthorizationUrl},
+            {"message", m_accountMessage.left(1024)},
+            {"error", m_accountMessageIsError},
             {"notificationError", m_notificationError.left(1024)},
-            {"online", m_connectivity.isOnline()}, {"connection", m_connectivity.stateText()},
+            {"lastNotificationError", m_lastNotificationError.left(500)},
+            {"online", m_connectivity.isOnline()},
+            {"connection", m_connectivity.stateText()},
             {"push", pushStatus()},
-            {"next", m_scheduler.nextCheckEpoch()}, {"success", m_scheduler.lastSuccessEpoch()},
-            {"lastError", m_scheduler.lastError().left(500)}, {"running", m_scheduler.isRunning()},
-            {"checking", m_scheduler.isCheckRunning()}};
+            {"next", m_scheduler.nextCheckEpoch()},
+            {"success", m_scheduler.lastSuccessEpoch()},
+            {"lastError", m_scheduler.lastError().left(500)},
+            {"running", m_scheduler.isRunning()},
+            {"paused", m_monitoringPaused},
+            {"suspended", m_suspended},
+            {"backoff", m_scheduler.backoffFailureCount()},
+            {"checking", m_scheduler.isCheckRunning()},
+            {"oauthClient", QJsonObject{{"source", client.source},
+                                        {"path", client.path},
+                                        {"valid", client.valid},
+                                        {"error", client.error.left(500)}}}};
 }
 
 void AppController::handleSettingsCommand(const QJsonObject &command)
 {
-    if (!m_initialized)
+    if (!m_initialized) {
         return;
+    }
     const QString action = command.value("action").toString();
     const QString id = command.value("id").toString();
     QString error;
@@ -826,49 +1550,37 @@ void AppController::handleSettingsCommand(const QJsonObject &command)
         requestAddAccount();
     } else if (action == "reauthorize" && !emailForAccount(id).isEmpty()) {
         requestReauthorizeAccount(id);
+    } else if (action == "cancel") {
+        cancelAuthorization(&error);
     } else if (action == "check") {
-        if (!checkNow(&error))
+        const bool ok = id.isEmpty() ? checkNow(&error) : checkAccount(id, &error);
+        if (!ok) {
             showAccountMessage(error, true);
-    } else if (action == "notifications" || action == "remove") {
-        // Merge with the latest state so a delayed UI action cannot erase an
-        // account added while the user was editing preferences.
-        auto config = m_config.config();
-        if (action == "remove") {
-            if (id.isEmpty() || (m_oauthManager && m_oauthManager->isAuthorizing()))
-                return;
-            if (!config.accounts.removeIf([&](const auto &a) { return a.id == id; }))
-                return;
-        } else {
-            auto data = appConfigToJson(config);
-            const auto preferences = command.value("notifications").toObject();
-            data.insert("notifications", preferences);
-            QStringList errors;
-            if (!preferences.contains("enabled") || !preferences.contains("show_preview")
-                || !preferences.contains("include_updates")
-                || !preferences.contains("poll_interval_minutes")
-                || !appConfigFromJson(data, &config, &errors)) {
-                m_notificationError = QStringLiteral("Invalid notification settings.");
-                emit settingsChanged();
-                return;
-            }
         }
-        if (!m_config.save(config, &error)) {
-            if (action == "notifications") {
-                m_notificationError = error;
-                emit settingsChanged();
-            } else {
-                showAccountMessage(error, true);
-            }
+    } else if (action == "pause") {
+        setMonitoringPaused(true, &error);
+    } else if (action == "resume") {
+        setMonitoringPaused(false, &error);
+    } else if (action == "test_notification") {
+        sendTestNotification({}, &error);
+    } else if (action == "config_patch") {
+        updateConfigPatch(command.value("patch").toObject(), &error);
+    } else if (action == "account_update") {
+        updateAccount(id, command.value("patch").toObject(), &error);
+    } else if (action == "notifications") {
+        // Legacy compatibility: require all 4 notification keys when using the
+        // old "notifications" action name; new frontends use "config_patch".
+        const auto preferences = command.value("notifications").toObject();
+        if (!preferences.contains("enabled") || !preferences.contains("show_preview")
+            || !preferences.contains("include_updates")
+            || !preferences.contains("poll_interval_minutes")) {
+            m_notificationError = QStringLiteral("Invalid notification settings.");
+            emit settingsChanged();
             return;
         }
-        if (action == "notifications")
-            m_notificationError.clear();
-        applyConfiguration(config);
-        if (action == "remove") {
-            handleAccountRemoval(id);
-            if (!m_state.deleteAccount(id, &error))
-                showAccountMessage(error, true);
-        }
+        updateConfigPatch({{"notifications", preferences}}, &error);
+    } else if (action == "remove") {
+        removeAccount(id, &error);
     }
     emit settingsChanged();
 }
