@@ -5,7 +5,7 @@ OAuth verification and security-assessment requirements, and the remaining
 blockers. It is a working status page, not a claim of Google approval.
 
 Last reviewed against official Google and App Defense Alliance documentation:
-2026-12-23.
+2026-12-23. Verification status last checked: 2026-12-24.
 
 ## Current status
 
@@ -14,13 +14,32 @@ Last reviewed against official Google and App Defense Alliance documentation:
 | Built-in public Desktop OAuth client | Implemented on `feat/public-distribution`; local `oauth-client.json` is now an optional override |
 | Public website and policies | **Live** at `https://kodejeet.github.io/khat/` (served from the `gh-pages` branch); installer at `/install`. The root host `https://kodejeet.github.io/` now redirects to `/khat/`. |
 | Google Auth Platform Audience | Published to **In production** (External user type); Google now requires verification |
-| Google Auth Platform Branding | Homepage, privacy, terms, and authorized domain `kodejeet.github.io` saved. A prior branding check reported the homepage URL was not registered to the owner. |
+| Google Auth Platform Branding | Homepage, privacy, terms, and authorized domain `kodejeet.github.io` saved. Re-verification was retried on 2026-12-24 after the 24-hour cooldown; Google still rejected it because the homepage URL is not registered to the owner. |
 | Google Auth Platform Data Access | `https://www.googleapis.com/auth/gmail.readonly` (restricted) and `https://www.googleapis.com/auth/pubsub` (sensitive, optional inbox events) saved |
-| Google Search Console | URL-prefix properties `https://kodejeet.github.io/` and `https://kodejeet.github.io/khat/` verified via HTML meta tag (the root redirect page also carries the meta tag). DNS / domain property is not verified. |
-| Google OAuth verification | **Branding not yet re-verified; verification not submitted.** Google's branding check asks to verify homepage ownership and wait 24 hours before retrying. |
+| Google Search Console | URL-prefix properties `https://kodejeet.github.io/` and `https://kodejeet.github.io/khat/` verified via HTML meta tag (the root redirect page also carries the meta tag). Search Console shows the account as verified owner of both. DNS / domain property is not verified. |
+| Google OAuth verification | **Branding verification still blocked; verification not submitted.** The 2026-12-24 retry still returned `HOMEPAGE_URL_UNDER_VERIFIED_DOMAIN`. |
 | Demo video | **Not recorded** |
 | Google security assessment (CASA) | **Not initiated**; no assessment fee or assessor engaged |
 | Google-owned verification of a custom domain | **Not complete** |
+
+### Latest branding retry (2026-12-24)
+
+After waiting more than 24 hours from the root Search Console verification,
+branding verification was retried in Google Auth Platform → **Branding** on
+2026-12-24. Google still rejected it. The Branding verification issues dialog
+reported:
+
+> The website of your home page URL "https://kodejeet.github.io/khat/" is not registered to you.
+> Verify ownership of your home page, then wait 24 hours before retrying to allow our systems to update.
+
+The underlying compliance check remained `NONCOMPLIANT` with
+`HOMEPAGE_URL_UNDER_VERIFIED_DOMAIN`. Search Console still shows the account
+as a verified owner of both URL-prefix properties (`https://kodejeet.github.io/`
+via HTML tag; `https://kodejeet.github.io/khat/` via HTML tag and parent
+property). The persistent rejection suggests Google may not accept the
+`github.io` URL-prefix properties alone for branding verification; a custom
+domain with a DNS/domain property may be required. No verification submission
+was made.
 
 The public website uses the fallback GitHub Pages URL
 `https://kodejeet.github.io/khat/` because the exact host `khat.github.io`
@@ -220,11 +239,13 @@ These are the concrete steps to complete after the blockers below:
       `/khat/`, with the Search Console verification meta tag) and verify the
       root URL-prefix property in Search Console to address Google's branding
       check finding that the homepage URL was not registered to the owner.
-- [ ] After Google's 24-hour propagation window (following root verification on
-      2026-12-23), re-run branding verification in Google Auth Platform, then
-      complete data-access verification. This is still a `github.io`
-      URL-prefix property; Google may still require a custom domain/DNS
-      property it considers owner-verifiable.
+- [x] After Google's 24-hour propagation window (following root verification
+      on 2026-12-23), re-ran branding verification in Google Auth Platform on
+      2026-12-24. Google still rejected it with the same homepage ownership
+      issue (`HOMEPAGE_URL_UNDER_VERIFIED_DOMAIN`).
+- [ ] Resolve the persistent branding ownership rejection, likely by moving to
+      a custom domain with a DNS/domain property, then re-run branding
+      verification and complete data-access verification.
 - [ ] Record a demo video showing the real Settings flow, Google consent
       screen, read-only Gmail check, desktop notification, and the absence of
       any write/send/delete actions.
@@ -244,10 +265,12 @@ These are the concrete steps to complete after the blockers below:
    reject third-party-hosted homepage/privacy pages or require a custom domain
    controlled by the maintainer; a custom domain is the most reliable long-term
    fix.
-2. **Branding re-verification cooldown and demo video.** Google's branding
-   check failed on the earlier attempt because homepage ownership was not yet
-   registered. Root-site verification is complete, but Google requires a
-   24-hour wait before retrying, and a demo video still must be recorded before
+2. **Branding ownership rejection and demo video.** Google's branding check
+   was retried on 2026-12-24, more than 24 hours after both Search Console
+   URL-prefix properties were verified, but it still reported `NONCOMPLIANT`
+   with `HOMEPAGE_URL_UNDER_VERIFIED_DOMAIN`. Both URL-prefix properties show
+   as verified owner in Search Console, so Google may require a custom domain
+   with a DNS/domain property. A demo video also still must be recorded before
    verification submission.
 3. **New release required for built-in OAuth client.** The existing stable
    release `v0.1.2` predates the built-in Desktop client and updated
