@@ -11,7 +11,7 @@ Last reviewed against official Google and App Defense Alliance documentation:
 
 | Item | Status |
 | --- | --- |
-| Built-in public Desktop OAuth client | Implemented on `feat/public-distribution`; local `oauth-client.json` is now an optional override |
+| Built-in public Desktop OAuth client | Included in `v0.1.3` with an optional local `oauth-client.json` override |
 | Public website and policies | **Live** at `https://kodejeet.github.io/khat/` (served from the `gh-pages` branch); installer at `/install`. The root host `https://kodejeet.github.io/` now redirects to `/khat/`. |
 | Google Auth Platform Audience | Published to **In production** (External user type); Google now requires verification |
 | Google Auth Platform Branding | Homepage, privacy, terms, and authorized domain `kodejeet.github.io` saved. Re-verification was retried on 2026-12-24 after the 24-hour cooldown; Google still rejected it because the homepage URL is not registered to the owner. |
@@ -108,7 +108,7 @@ The application's built-in Desktop client is an installed-app public client
 with PKCE and a loopback redirect. There is no developer backend, analytics,
 telemetry, or server-side storage. The privacy policy at `site/privacy.html`
 reflects those practices and includes the Limited Use disclosure. The Settings
-window's **Accounts** tab visibly discloses the read-only metadata use and
+window's **Accounts** section visibly discloses the read-only metadata use and
 links to the same privacy policy as an in-product notice.
 
 ## Demo video checklist
@@ -124,7 +124,7 @@ Suggested recording sequence:
 
 1. Show the khat project page (`https://kodejeet.github.io/khat/`) and its
    privacy-policy link.
-2. Open **khat Settings** and show the Accounts tab, including the in-product
+2. Open **khat Settings** and show the Accounts section, including the in-product
    privacy notice and read-only disclosure.
 3. Click **Add Account...** and walk through the complete Google sign-in and
    consent flow for Gmail read-only. The default flow requests
@@ -139,7 +139,7 @@ Suggested recording sequence:
 5. Show the read-only notification feature: send a test message from a second
    address, run **Check now** or wait for the next check, and show the desktop
    notification. Use a clean demo mailbox/test message without personal data.
-6. Show the Status tab and the absence of any send, delete, compose, or modify
+6. Show the Status section and the absence of any send, delete, compose, or modify
    message actions.
 7. Optionally show **Remove...** and confirm the app's disconnect/revoke flow.
 
@@ -219,9 +219,8 @@ responds during verification and with explicit maintainer approval.
 
 These are the concrete steps to complete after the blockers below:
 
-- [ ] Approve and publish the public-distribution changes and cut a new
-      stable release so the built-in OAuth client and updated installer are
-      what users download.
+- [x] Include the built-in Desktop OAuth client and updated installer in
+      the `v0.1.3` release.
 - [x] Deploy the prepared `site/` content to the fallback public host
       `https://kodejeet.github.io/khat/`. The exact requested host
       `https://khat.github.io/` still requires control of that hostname or a
@@ -272,11 +271,7 @@ These are the concrete steps to complete after the blockers below:
    as verified owner in Search Console, so Google may require a custom domain
    with a DNS/domain property. A demo video also still must be recorded before
    verification submission.
-3. **New release required for built-in OAuth client.** The existing stable
-   release `v0.1.2` predates the built-in Desktop client and updated
-   installer. It remains published unchanged until the maintainer approves and
-   releases the new branch.
-4. **No paid CASA assessor authorized.** Any CASA requirement or cost will be
+3. **No paid CASA assessor authorized.** Any CASA requirement or cost will be
    evaluated only after Google responds during verification and with explicit
    maintainer approval.
 

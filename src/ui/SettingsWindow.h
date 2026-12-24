@@ -47,6 +47,9 @@ private:
     void setAuthorizationBusy(bool busy);
     void setAccountMessage(const QString &message, bool error);
     void buildUi();
+    QWidget *buildAccountsPage();
+    QWidget *buildNotificationsPage();
+    QWidget *buildStatusPage();
     void installCloseShortcut();
     void populateNotifications();
     void populateAccounts();
@@ -55,6 +58,8 @@ private:
     QJsonObject m_snapshot;
     AppConfig m_remoteConfig;
     std::function<bool(const QString &accountEmail)> m_confirmRemoval;
+    QLabel *m_networkState = nullptr;
+    QWidget *m_emptyAccounts = nullptr;
     QTreeWidget *m_accounts = nullptr;
     QPushButton *m_addAccount = nullptr;
     QPushButton *m_reauthorize = nullptr;
@@ -64,6 +69,8 @@ private:
 
     QCheckBox *m_notificationsEnabled = nullptr;
     QSpinBox *m_pollInterval = nullptr;
+    QPushButton *m_decrease = nullptr;
+    QPushButton *m_increase = nullptr;
     QLabel *m_intervalHint = nullptr;
     QCheckBox *m_includeUpdates = nullptr;
     QCheckBox *m_showPreview = nullptr;

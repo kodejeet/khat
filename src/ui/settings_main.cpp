@@ -1,9 +1,12 @@
 #include "ui/SettingsWindow.h"
+#include "ui/SettingsStyle.h"
 
 #include <QApplication>
+#include <QFont>
 #include <QIcon>
 #include <QJsonDocument>
 #include <QSocketNotifier>
+#include <QStyleHints>
 #include <QTimer>
 #include <cerrno>
 #include <cstdio>
@@ -29,7 +32,18 @@ QIcon applicationIcon()
 
 int main(int argc, char **argv)
 {
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
+    QApplication::setStyle(QStringLiteral("Fusion"));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    app.styleHints()->setColorScheme(Qt::ColorScheme::Dark);
+#endif
+    app.setPalette(SettingsStyle::darkPalette());
+    QFont base = app.font();
+    if (base.pointSizeF() > 0 && base.pointSizeF() < 10.5) {
+        base.setPointSizeF(10.5);
+        app.setFont(base);
+    }
     app.setApplicationName(QStringLiteral("khat-settings"));
     app.setApplicationDisplayName(QStringLiteral("khat-settings"));
     // Keep the desktop entry so GNOME associates the window with its launcher.
