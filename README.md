@@ -22,13 +22,11 @@ instead of waiting for the search index to catch up.</p>
 </p>
 
 <p align="center">
-  <img src="site/assets/screenshots/khat-settings-accounts.png" alt="Accounts in khat Settings on GNOME, showing a synced Gmail account" width="820">
+  <img src="site/assets/screenshots/khat-settings-accounts.png" alt="Accounts in khat Settings on GNOME, showing a synced Gmail account" width="800">
 </p>
 
 <p align="center">
-  <img src="site/assets/screenshots/khat-settings-notifications.png" alt="Notification switches and a 10-minute check interval" width="404">
-  &nbsp;
-  <img src="site/assets/screenshots/khat-settings-status.png" alt="Status showing the Pub/Sub listener, last sync and next check" width="404">
+  <img src="site/assets/screenshots/khat-settings-notifications.png" alt="Notification switches and a 10-minute check interval" width="394">&nbsp;&nbsp;&nbsp;<img src="site/assets/screenshots/khat-settings-status.png" alt="Status showing the Pub/Sub listener, last sync and next check" width="394">
 </p>
 
 <p align="center"><sub>khat Settings on GNOME with a demo email address.</sub></p>
