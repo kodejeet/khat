@@ -46,7 +46,7 @@
       <li>Choose <strong>Accounts → Add Account...</strong> and complete Google's consent screen in your browser.</li>
       <li>Return to Settings and choose <strong>Status → Check now</strong> if you want an immediate check.</li>
     </ol>
-    <p>Public-distribution builds include their own Desktop OAuth client, so no Google Cloud project or OAuth client file is required. The current v0.1.2 release predates that client; its installer prints the one-time custom client steps. Advanced users and forks can always supply a custom client at <code>~/.config/khat/oauth-client.json</code>.</p>
+    <p>Starting with v0.1.3, khat includes a Desktop OAuth client. You can sign in without creating a Google Cloud project. Existing custom clients at <code>~/.config/khat/oauth-client.json</code> still work.</p>
 
     <h2>Frequently asked questions</h2>
     <h3>Why does Google say khat is unverified?</h3>
@@ -58,7 +58,7 @@
     <h3>Notifications are not appearing</h3>
     <ul>
       <li>Check <strong>Settings → Status</strong> for the last sync time, connection state, and last error.</li>
-      <li>Confirm desktop notifications are enabled in khat's Notifications tab and in GNOME Settings.</li>
+      <li>Confirm desktop notifications are enabled in khat under Settings → Notifications and in GNOME Settings.</li>
       <li>Check the user service with <code>systemctl --user status khat.service</code> and logs with <code>journalctl --user -u khat.service -b --no-pager</code>.</li>
       <li>Remember that the first sync for an account records a baseline and does not notify about existing mail.</li>
     </ul>
