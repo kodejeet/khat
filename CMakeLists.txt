@@ -164,6 +164,10 @@ set(KHAT_OPT_TARGETS khat_config khat_ipc khat_core khatd)
 
 if(KHAT_BUILD_CLI)
     qt_add_executable(khat
+        src/cli/CliCommands.cpp
+        src/cli/CliCommands.h
+        src/cli/CliOutput.cpp
+        src/cli/CliOutput.h
         src/cli/cli_main.cpp
     )
     target_compile_definitions(khat PRIVATE

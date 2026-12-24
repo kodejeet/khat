@@ -1,0 +1,1589 @@
+#include "cli/CliCommands.h"
+
+#include "cli/CliOutput.h"
+#include "config/AppConfig.h"
+#include "config/ConfigStore.h"
+#include "ipc/DaemonLauncher.h"
+#include "ipc/IpcClient.h"
+#include "ipc/IpcProtocol.h"
+#include "ipc/ProcessMatch.h"
+#include "ipc/ServiceControl.h"
+
+#include <QCoreApplication>
+#include <QDeadlineTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QTextStream>
+#include <QThread>
+#include <QTimer>
+
+#include <csignal>
+#include <cstdio>
+#include <iostream>
+#include <string>
+#include <unistd.h>
+
+namespace CliCommands {
+
+namespace {
+
+volatile sig_atomic_t g_interrupted = 0;
+
+void handleSigInt(int)
+{
+    g_interrupted = 1;
+}
+
+int rc(Ipc::ExitCode code)
+{
+    return static_cast<int>(code);
+}
+
+QList<pid_t> matchingDaemonPids(const QString &daemonExe, const QString &selfExe)
+{
+    QList<pid_t> pids;
+    if (!daemonExe.isEmpty()) {
+        pids.append(ProcessMatch::findProcessesByExecutables({daemonExe}));
+    }
+    if (!selfExe.isEmpty()) {
+        for (const pid_t pid : ProcessMatch::findLegacyDaemons(selfExe)) {
+            if (!pids.contains(pid)) {
+                pids.append(pid);
+            }
+        }
+    }
+    return pids;
+}
+
+bool ensureDaemonRunning(const QString &socketPath, bool json, QString *errorOut)
+{
+    if (Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
+        return true;
+    }
+    const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
+    QString launchMsg;
+    const auto outcome = DaemonLauncher::launchDetached(socketPath, daemonExe, nullptr, &launchMsg);
+    if (outcome == DaemonLauncher::LaunchOutcome::Failed
+        && !Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
+        if (errorOut) {
+            *errorOut = launchMsg;
+        } else {
+            CliOutput::printError(launchMsg, json, Ipc::ExitCode::Unavailable);
+        }
+        return false;
+    }
+    return true;
+}
+
+bool takeFlag(QStringList *args, const QString &flag, const QString &shortFlag = {})
+{
+    bool found = false;
+    for (int i = args->size() - 1; i >= 0; --i) {
+        if (args->at(i) == flag || (!shortFlag.isEmpty() && args->at(i) == shortFlag)) {
+            args->removeAt(i);
+            found = true;
+        }
+    }
+    return found;
+}
+
+bool takeOptionValue(QStringList *args, const QString &opt, QString *value,
+                     QString *error, const QString &shortOpt = {})
+{
+    for (int i = 0; i < args->size(); ++i) {
+        const QString &tok = args->at(i);
+        if (tok == opt || (!shortOpt.isEmpty() && tok == shortOpt)) {
+            if (i + 1 >= args->size()) {
+                if (error) {
+                    *error = QStringLiteral("Option %1 requires a value.").arg(opt);
+                }
+                return false;
+            }
+            *value = args->at(i + 1);
+            args->removeAt(i + 1);
+            args->removeAt(i);
+            return true;
+        }
+        const QString prefix = opt + QLatin1Char('=');
+        if (tok.startsWith(prefix)) {
+            *value = tok.mid(prefix.size());
+            args->removeAt(i);
+            return true;
+        }
+    }
+    return true;
+}
+
+bool parseBoolValue(const QString &raw, bool *out)
+{
+    const QString lower = raw.trimmed().toLower();
+    if (lower == QLatin1String("true") || lower == QLatin1String("on")
+        || lower == QLatin1String("yes") || lower == QLatin1String("1")
+        || lower == QLatin1String("enable") || lower == QLatin1String("enabled")) {
+        *out = true;
+        return true;
+    }
+    if (lower == QLatin1String("false") || lower == QLatin1String("off")
+        || lower == QLatin1String("no") || lower == QLatin1String("0")
+        || lower == QLatin1String("disable") || lower == QLatin1String("disabled")) {
+        *out = false;
+        return true;
+    }
+    return false;
+}
+
+int resolveLocalAccountIndex(const AppConfig &config, const QString &selector)
+{
+    const QString trimmed = selector.trimmed();
+    if (trimmed.isEmpty()) {
+        return -1;
+    }
+    const QString lowered = trimmed.toCaseFolded();
+    for (int i = 0; i < config.accounts.size(); ++i) {
+        const auto &a = config.accounts.at(i);
+        if (a.id == trimmed || a.email.toCaseFolded() == lowered) {
+            return i;
+        }
+    }
+    int prefixIdx = -1;
+    int prefixHits = 0;
+    for (int i = 0; i < config.accounts.size(); ++i) {
+        if (config.accounts.at(i).id.startsWith(trimmed)) {
+            prefixIdx = i;
+            ++prefixHits;
+        }
+    }
+    return prefixHits == 1 ? prefixIdx : -1;
+}
+
+QJsonObject autostartToJson(const ServiceStatus &st)
+{
+    return {
+        {QStringLiteral("available"), st.systemdAvailable},
+        {QStringLiteral("installed"), st.unitInstalled},
+        {QStringLiteral("enabled"), st.enabled},
+        {QStringLiteral("active"), st.active},
+        {QStringLiteral("fragmentPath"), st.fragmentPath},
+        {QStringLiteral("error"), st.error},
+    };
+}
+
+QJsonObject buildOfflineStatus(const AppPaths &paths, QString *loadErr)
+{
+    ConfigStore store(paths.configFile);
+    if (!store.load(loadErr)) {
+        return {};
+    }
+    ServiceControl sc;
+    const ServiceStatus st = sc.status();
+    return {
+        {QStringLiteral("versionName"), QStringLiteral(KHAT_VERSION)},
+        {QStringLiteral("hasCli"), KHAT_HAS_CLI != 0},
+        {QStringLiteral("hasGui"), KHAT_HAS_GUI != 0},
+        {QStringLiteral("config"), appConfigToJson(store.config())},
+        {QStringLiteral("states"), QJsonArray{}},
+        {QStringLiteral("autostart"), autostartToJson(st)},
+        {QStringLiteral("configPath"), paths.configFile},
+        {QStringLiteral("statePath"), paths.stateFile},
+        {QStringLiteral("runtimeDir"), paths.runtimeDir},
+    };
+}
+
+int fetchStatus(const AppPaths &paths, const QString &socketPath, bool json,
+                QJsonObject *out, bool *running)
+{
+    Ipc::IpcClient client(socketPath);
+    if (Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
+        Ipc::IpcMessage reply;
+        QString err;
+        if (!client.sendRequest({Ipc::kProtocolVersion, 1, QStringLiteral("status.get"), {}},
+                                &reply, &err)) {
+            CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+            return rc(Ipc::ExitCode::Unavailable);
+        }
+        if (!reply.ok) {
+            CliOutput::printError(reply.error, json, static_cast<Ipc::ExitCode>(reply.code));
+            return reply.code ? reply.code : rc(Ipc::ExitCode::Error);
+        }
+        *out = reply.data;
+        *running = true;
+        return 0;
+    }
+    QString loadErr;
+    const QJsonObject offline = buildOfflineStatus(paths, &loadErr);
+    if (offline.isEmpty()) {
+        CliOutput::printError(loadErr, json, Ipc::ExitCode::ConfigError);
+        return rc(Ipc::ExitCode::ConfigError);
+    }
+    *out = offline;
+    *running = false;
+    return 0;
+}
+
+int applyConfigPatch(const AppPaths &paths, const QString &socketPath,
+                     const QJsonObject &patch, bool json, const QString &successMessage)
+{
+    if (Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
+        Ipc::IpcClient client(socketPath);
+        Ipc::IpcMessage reply;
+        QString err;
+        if (!client.sendRequest(
+                {Ipc::kProtocolVersion, 1, QStringLiteral("config.set"),
+                 {{QStringLiteral("patch"), patch}}},
+                &reply, &err)) {
+            CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+            return rc(Ipc::ExitCode::Unavailable);
+        }
+        if (!reply.ok) {
+            CliOutput::printError(reply.error, json, static_cast<Ipc::ExitCode>(reply.code));
+            return reply.code ? reply.code : rc(Ipc::ExitCode::ConfigError);
+        }
+        CliOutput::printMessage(successMessage.isEmpty() ? reply.message : successMessage,
+                                json, reply.data);
+        return 0;
+    }
+
+    // Daemon stopped: validate and update config.json directly without leaving a daemon running.
+    ConfigStore store(paths.configFile);
+    QString err;
+    if (!store.load(&err)) {
+        CliOutput::printError(err, json, Ipc::ExitCode::ConfigError);
+        return rc(Ipc::ExitCode::ConfigError);
+    }
+    QJsonObject merged = appConfigToJson(store.config());
+    for (auto it = patch.constBegin(); it != patch.constEnd(); ++it) {
+        if (it.key() == QStringLiteral("notifications") && it.value().isObject()) {
+            QJsonObject n = merged.value(QStringLiteral("notifications")).toObject();
+            const QJsonObject np = it.value().toObject();
+            for (auto nit = np.constBegin(); nit != np.constEnd(); ++nit) {
+                n.insert(nit.key(), nit.value());
+            }
+            merged.insert(QStringLiteral("notifications"), n);
+        } else {
+            merged.insert(it.key(), it.value());
+        }
+    }
+    AppConfig updated;
+    QStringList errs;
+    if (!appConfigFromJson(merged, &updated, &errs)) {
+        CliOutput::printError(errs.join(QStringLiteral(" ")), json, Ipc::ExitCode::ConfigError);
+        return rc(Ipc::ExitCode::ConfigError);
+    }
+    if (!store.save(updated, &err)) {
+        CliOutput::printError(err, json, Ipc::ExitCode::ConfigError);
+        return rc(Ipc::ExitCode::ConfigError);
+    }
+    CliOutput::printMessage(successMessage, json,
+                            {{QStringLiteral("config"), appConfigToJson(updated)}});
+    return 0;
+}
+
+int applyAccountPatch(const AppPaths &paths, const QString &socketPath,
+                      const QString &selector, const QJsonObject &patch,
+                      bool json, const QString &successMessage)
+{
+    if (Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
+        Ipc::IpcClient client(socketPath);
+        Ipc::IpcMessage reply;
+        QString err;
+        if (!client.sendRequest(
+                {Ipc::kProtocolVersion, 1, QStringLiteral("account.update"),
+                 {{QStringLiteral("account"), selector},
+                  {QStringLiteral("patch"), patch}}},
+                &reply, &err)) {
+            CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+            return rc(Ipc::ExitCode::Unavailable);
+        }
+        if (!reply.ok) {
+            CliOutput::printError(reply.error, json, static_cast<Ipc::ExitCode>(reply.code));
+            return reply.code ? reply.code : rc(Ipc::ExitCode::Error);
+        }
+        CliOutput::printMessage(successMessage.isEmpty() ? reply.message : successMessage, json);
+        return 0;
+    }
+
+    ConfigStore store(paths.configFile);
+    QString err;
+    if (!store.load(&err)) {
+        CliOutput::printError(err, json, Ipc::ExitCode::ConfigError);
+        return rc(Ipc::ExitCode::ConfigError);
+    }
+    AppConfig config = store.config();
+    const int idx = resolveLocalAccountIndex(config, selector);
+    if (idx < 0) {
+        CliOutput::printError(QStringLiteral("Account not found: %1").arg(selector),
+                              json, Ipc::ExitCode::Error);
+        return rc(Ipc::ExitCode::Error);
+    }
+    AccountConfig &account = config.accounts[idx];
+    for (auto it = patch.constBegin(); it != patch.constEnd(); ++it) {
+        if (it.key() == QStringLiteral("enabled")) {
+            account.enabled = it.value().toBool();
+        } else if (it.key() == QStringLiteral("display_name")) {
+            account.displayName = it.value().toString().trimmed();
+        } else if (it.key() == QStringLiteral("pubsub_topic")) {
+            account.pubsubTopic = it.value().isNull() ? QString() : it.value().toString().trimmed();
+        } else if (it.key() == QStringLiteral("pubsub_subscription")) {
+            account.pubsubSubscription =
+                it.value().isNull() ? QString() : it.value().toString().trimmed();
+        }
+    }
+    const QStringList errs = validateAppConfig(config);
+    if (!errs.isEmpty()) {
+        CliOutput::printError(errs.join(QStringLiteral(" ")), json, Ipc::ExitCode::ConfigError);
+        return rc(Ipc::ExitCode::ConfigError);
+    }
+    if (!store.save(config, &err)) {
+        CliOutput::printError(err, json, Ipc::ExitCode::ConfigError);
+        return rc(Ipc::ExitCode::ConfigError);
+    }
+    CliOutput::printMessage(successMessage, json);
+    return 0;
+}
+
+int runValidateConfig(const AppPaths &paths, const QString &socketPath, bool json)
+{
+    if (Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
+        Ipc::IpcClient client(socketPath);
+        Ipc::IpcMessage reply;
+        QString err;
+        if (!client.sendRequest({Ipc::kProtocolVersion, 1, QStringLiteral("config.validate"), {}},
+                                &reply, &err)) {
+            CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+            return rc(Ipc::ExitCode::Unavailable);
+        }
+        if (json) {
+            QJsonObject obj = reply.data;
+            obj.insert(QStringLiteral("ok"), reply.ok);
+            obj.insert(QStringLiteral("code"), reply.code);
+            CliOutput::printJson(obj);
+        } else if (reply.ok) {
+            QTextStream(stdout) << reply.message << '\n';
+        } else {
+            CliOutput::printError(reply.error, false, static_cast<Ipc::ExitCode>(reply.code));
+        }
+        return reply.ok ? 0 : (reply.code ? reply.code : rc(Ipc::ExitCode::ConfigError));
+    }
+
+    const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
+    if (daemonExe.isEmpty()) {
+        ConfigStore store(paths.configFile);
+        QString err;
+        const bool ok = store.load(&err);
+        if (!ok) {
+            CliOutput::printError(err, json, Ipc::ExitCode::ConfigError);
+            return rc(Ipc::ExitCode::ConfigError);
+        }
+        CliOutput::printMessage(QStringLiteral("config.json is valid (khatd unavailable for OAuth check)."),
+                                json, {{QStringLiteral("valid"), true}});
+        return 0;
+    }
+
+    QProcess proc;
+    QStringList procArgs{QStringLiteral("--validate-config")};
+    if (json) {
+        procArgs << QStringLiteral("--json");
+    }
+    proc.start(daemonExe, procArgs);
+    if (!proc.waitForFinished(5000)) {
+        proc.kill();
+        CliOutput::printError(QStringLiteral("Timed out validating configuration."),
+                              json, Ipc::ExitCode::Unavailable);
+        return rc(Ipc::ExitCode::Unavailable);
+    }
+    const QByteArray out = proc.readAllStandardOutput();
+    const QByteArray errOut = proc.readAllStandardError();
+    if (!out.isEmpty()) {
+        QTextStream(stdout) << QString::fromUtf8(out);
+    }
+    if (!errOut.isEmpty()) {
+        QTextStream(stderr) << QString::fromUtf8(errOut);
+    }
+    return proc.exitCode();
+}
+
+int runStreamingOAuth(const QString &socketPath, const QString &cmd,
+                      const QString &accountSelector, bool openBrowser,
+                      bool wait, bool json)
+{
+    if (!ensureDaemonRunning(socketPath, json, nullptr)) {
+        return rc(Ipc::ExitCode::Unavailable);
+    }
+
+    QJsonObject reqArgs{
+        {QStringLiteral("open_browser"), openBrowser},
+        {QStringLiteral("wait"), wait},
+    };
+    if (!accountSelector.isEmpty()) {
+        reqArgs.insert(QStringLiteral("account"), accountSelector);
+    }
+
+    if (!wait) {
+        Ipc::IpcClient client(socketPath);
+        Ipc::IpcMessage reply;
+        QString err;
+        if (!client.sendRequest({Ipc::kProtocolVersion, 1, cmd, reqArgs}, &reply, &err)) {
+            CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+            return rc(Ipc::ExitCode::Unavailable);
+        }
+        if (!reply.ok) {
+            CliOutput::printError(reply.error, json, static_cast<Ipc::ExitCode>(reply.code));
+            return reply.code ? reply.code : rc(Ipc::ExitCode::AuthRequired);
+        }
+        if (json) {
+            QJsonObject obj = reply.data;
+            obj.insert(QStringLiteral("ok"), true);
+            obj.insert(QStringLiteral("message"), reply.message);
+            CliOutput::printJson(obj);
+        } else {
+            QTextStream out(stdout);
+            out << reply.message << '\n';
+            const QString url = reply.data.value(QStringLiteral("authUrl")).toString();
+            if (!url.isEmpty()) {
+                out << "Authorization URL: " << url << '\n';
+            }
+        }
+        return 0;
+    }
+
+    g_interrupted = 0;
+    struct sigaction sa{};
+    sa.sa_handler = handleSigInt;
+    sigemptyset(&sa.sa_mask);
+    struct sigaction prev{};
+    ::sigaction(SIGINT, &sa, &prev);
+
+    Ipc::IpcClient client(socketPath);
+    client.setMaxLineBytes(Ipc::kMaxCliResponseBytes);
+    QString connectErr;
+    if (!client.connectAndSend({Ipc::kProtocolVersion, 1, cmd, reqArgs}, 3000, &connectErr)) {
+        ::sigaction(SIGINT, &prev, nullptr);
+        CliOutput::printError(connectErr, json, Ipc::ExitCode::Unavailable);
+        return rc(Ipc::ExitCode::Unavailable);
+    }
+
+    QEventLoop loop;
+    QTimer sigTimer;
+    sigTimer.setInterval(50);
+    QTimer overallTimeout;
+    overallTimeout.setSingleShot(true);
+    overallTimeout.start(5 * 60 * 1000);
+
+    int exitCode = rc(Ipc::ExitCode::Error);
+    bool finished = false;
+    QString urlSeen;
+
+    auto finish = [&](int code) {
+        if (finished) {
+            return;
+        }
+        finished = true;
+        exitCode = code;
+        loop.quit();
+    };
+
+    QObject::connect(&sigTimer, &QTimer::timeout, &loop, [&] {
+        if (g_interrupted) {
+            Ipc::IpcClient cancelClient(socketPath);
+            Ipc::IpcMessage dummy;
+            cancelClient.sendRequest({Ipc::kProtocolVersion, 2, QStringLiteral("account.cancel"), {}},
+                                     &dummy, nullptr, 1500);
+            client.abort();
+            CliOutput::printError(QStringLiteral("Authorization cancelled."),
+                                  json, Ipc::ExitCode::Interrupted);
+            finish(rc(Ipc::ExitCode::Interrupted));
+        }
+    });
+    sigTimer.start();
+
+    QObject::connect(&overallTimeout, &QTimer::timeout, &loop, [&] {
+        Ipc::IpcClient cancelClient(socketPath);
+        Ipc::IpcMessage dummy;
+        cancelClient.sendRequest({Ipc::kProtocolVersion, 2, QStringLiteral("account.cancel"), {}},
+                                 &dummy, nullptr, 1500);
+        client.abort();
+        CliOutput::printError(QStringLiteral("Timed out waiting for Google authorization."),
+                              json, Ipc::ExitCode::AuthRequired);
+        finish(rc(Ipc::ExitCode::AuthRequired));
+    });
+
+    QObject::connect(&client, &Ipc::IpcClient::eventReceived, &loop,
+                     [&](const Ipc::IpcMessage &msg) {
+                         if (msg.event == QStringLiteral("url")) {
+                             urlSeen = msg.data.value(QStringLiteral("url")).toString();
+                             if (!json && !urlSeen.isEmpty()) {
+                                 QTextStream(stdout)
+                                     << "Authorization URL:\n  " << urlSeen << '\n'
+                                     << Qt::flush;
+                             }
+                         } else if (msg.event == QStringLiteral("progress") && !json) {
+                             const QString text = msg.data.value(QStringLiteral("message")).toString();
+                             if (!text.isEmpty()) {
+                                 QTextStream(stderr) << text << '\n' << Qt::flush;
+                             }
+                         }
+                     });
+
+    QObject::connect(&client, &Ipc::IpcClient::replyReceived, &loop,
+                     [&](const Ipc::IpcMessage &msg) {
+                         if (msg.ok) {
+                             QJsonObject extra = msg.data;
+                             if (!urlSeen.isEmpty() && !extra.contains(QStringLiteral("authUrl"))) {
+                                 extra.insert(QStringLiteral("authUrl"), urlSeen);
+                             }
+                             CliOutput::printMessage(msg.message, json, extra);
+                             finish(0);
+                         } else {
+                             const auto c = msg.code ? static_cast<Ipc::ExitCode>(msg.code)
+                                                     : Ipc::ExitCode::AuthRequired;
+                             CliOutput::printError(msg.error, json, c);
+                             finish(rc(c));
+                         }
+                     });
+
+    QObject::connect(&client, &Ipc::IpcClient::protocolError, &loop, [&](const QString &err) {
+        CliOutput::printError(err, json, Ipc::ExitCode::Error);
+        finish(rc(Ipc::ExitCode::Error));
+    });
+
+    QObject::connect(&client, &Ipc::IpcClient::disconnected, &loop, [&](bool) {
+        if (!finished) {
+            CliOutput::printError(QStringLiteral("Daemon disconnected during authorization."),
+                                  json, Ipc::ExitCode::Unavailable);
+            finish(rc(Ipc::ExitCode::Unavailable));
+        }
+    });
+
+    if (!finished) {
+        loop.exec();
+    }
+    ::sigaction(SIGINT, &prev, nullptr);
+    return exitCode;
+}
+
+int runCheck(const QString &socketPath, const QString &account, bool json)
+{
+    if (!ensureDaemonRunning(socketPath, json, nullptr)) {
+        return rc(Ipc::ExitCode::Unavailable);
+    }
+    QJsonObject reqArgs;
+    if (!account.isEmpty()) {
+        reqArgs.insert(QStringLiteral("account"), account);
+    }
+    Ipc::IpcClient client(socketPath);
+    Ipc::IpcMessage reply;
+    QString err;
+    if (!client.sendRequest({Ipc::kProtocolVersion, 1, QStringLiteral("sync.check"), reqArgs},
+                            &reply, &err)) {
+        CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+        return rc(Ipc::ExitCode::Unavailable);
+    }
+    if (!reply.ok) {
+        const auto code = reply.code ? static_cast<Ipc::ExitCode>(reply.code) : Ipc::ExitCode::Error;
+        CliOutput::printError(reply.error, json, code);
+        return rc(code);
+    }
+    CliOutput::printMessage(reply.message, json);
+    return 0;
+}
+
+int runNotifyTest(const QString &socketPath, bool json)
+{
+    if (!ensureDaemonRunning(socketPath, json, nullptr)) {
+        return rc(Ipc::ExitCode::Unavailable);
+    }
+    Ipc::IpcClient client(socketPath);
+    client.setMaxLineBytes(Ipc::kMaxCliResponseBytes);
+    QString connectErr;
+    if (!client.connectAndSend({Ipc::kProtocolVersion, 1, QStringLiteral("notify.test"), {}},
+                               3000, &connectErr)) {
+        CliOutput::printError(connectErr, json, Ipc::ExitCode::Unavailable);
+        return rc(Ipc::ExitCode::Unavailable);
+    }
+
+    QEventLoop loop;
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    timeout.start(15000);
+    int exitCode = rc(Ipc::ExitCode::Error);
+    bool finished = false;
+    auto finish = [&](int code) {
+        if (!finished) {
+            finished = true;
+            exitCode = code;
+            loop.quit();
+        }
+    };
+
+    QObject::connect(&timeout, &QTimer::timeout, &loop, [&] {
+        client.abort();
+        CliOutput::printError(QStringLiteral("Timed out waiting for notification server."),
+                              json, Ipc::ExitCode::Unavailable);
+        finish(rc(Ipc::ExitCode::Unavailable));
+    });
+    QObject::connect(&client, &Ipc::IpcClient::replyReceived, &loop,
+                     [&](const Ipc::IpcMessage &msg) {
+                         if (msg.ok) {
+                             CliOutput::printMessage(msg.message, json);
+                             finish(0);
+                         } else {
+                             const auto c = msg.code ? static_cast<Ipc::ExitCode>(msg.code)
+                                                     : Ipc::ExitCode::Error;
+                             CliOutput::printError(msg.error, json, c);
+                             finish(rc(c));
+                         }
+                     });
+    QObject::connect(&client, &Ipc::IpcClient::protocolError, &loop, [&](const QString &err) {
+        CliOutput::printError(err, json, Ipc::ExitCode::Error);
+        finish(rc(Ipc::ExitCode::Error));
+    });
+    QObject::connect(&client, &Ipc::IpcClient::disconnected, &loop, [&](bool) {
+        if (!finished) {
+            CliOutput::printError(QStringLiteral("Daemon disconnected during test notification."),
+                                  json, Ipc::ExitCode::Unavailable);
+            finish(rc(Ipc::ExitCode::Unavailable));
+        }
+    });
+    if (!finished) {
+        loop.exec();
+    }
+    return exitCode;
+}
+
+int runAccountCommand(QStringList args, const AppPaths &paths, const QString &socketPath, bool json)
+{
+    if (args.isEmpty()) {
+        CliOutput::printHelp(QStringLiteral("account"));
+        return rc(Ipc::ExitCode::Usage);
+    }
+    const QString sub = args.takeFirst();
+    if (sub == QStringLiteral("list")) {
+        QJsonObject status;
+        bool running = false;
+        const int code = fetchStatus(paths, socketPath, json, &status, &running);
+        if (code != 0) {
+            return code;
+        }
+        CliOutput::printAccounts(status, running, json);
+        return 0;
+    }
+    if (sub == QStringLiteral("add")) {
+        const bool noOpen = takeFlag(&args, QStringLiteral("--no-open"));
+        const bool noWait = takeFlag(&args, QStringLiteral("--no-wait"));
+        if (!args.isEmpty()) {
+            CliOutput::printError(QStringLiteral("Unexpected arguments for account add."),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        return runStreamingOAuth(socketPath, QStringLiteral("account.add"), {},
+                                 !noOpen, !noWait, json);
+    }
+    if (sub == QStringLiteral("reauthorize")) {
+        const bool noOpen = takeFlag(&args, QStringLiteral("--no-open"));
+        const bool noWait = takeFlag(&args, QStringLiteral("--no-wait"));
+        if (args.size() != 1) {
+            CliOutput::printError(QStringLiteral("Usage: khat account reauthorize <id|email> [--no-open] [--no-wait]"),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        return runStreamingOAuth(socketPath, QStringLiteral("account.reauthorize"),
+                                 args.first(), !noOpen, !noWait, json);
+    }
+    if (sub == QStringLiteral("cancel")) {
+        if (!Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
+            CliOutput::printMessage(QStringLiteral("No authorization in progress."), json);
+            return 0;
+        }
+        Ipc::IpcClient client(socketPath);
+        Ipc::IpcMessage reply;
+        QString err;
+        if (!client.sendRequest({Ipc::kProtocolVersion, 1, QStringLiteral("account.cancel"), {}},
+                                &reply, &err)) {
+            CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+            return rc(Ipc::ExitCode::Unavailable);
+        }
+        if (!reply.ok) {
+            CliOutput::printError(reply.error, json, static_cast<Ipc::ExitCode>(reply.code));
+            return reply.code ? reply.code : rc(Ipc::ExitCode::Error);
+        }
+        CliOutput::printMessage(reply.message, json);
+        return 0;
+    }
+    if (sub == QStringLiteral("remove")) {
+        const bool yes = takeFlag(&args, QStringLiteral("--yes"), QStringLiteral("-y"));
+        if (args.size() != 1) {
+            CliOutput::printError(QStringLiteral("Usage: khat account remove <id|email> [--yes]"),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        const QString target = args.first();
+        if (!yes) {
+            if (!::isatty(STDIN_FILENO)) {
+                CliOutput::printError(
+                    QStringLiteral("Refusing to remove '%1' non-interactively without --yes.")
+                        .arg(target),
+                    json, Ipc::ExitCode::Usage);
+                return rc(Ipc::ExitCode::Usage);
+            }
+            QTextStream(stdout) << "Remove account '" << target << "' and its local history? [y/N] "
+                                << Qt::flush;
+            std::string line;
+            if (!std::getline(std::cin, line)
+                || (line != "y" && line != "Y" && line != "yes" && line != "YES")) {
+                CliOutput::printMessage(QStringLiteral("Cancelled."), json);
+                return 0;
+            }
+        }
+        if (!ensureDaemonRunning(socketPath, json, nullptr)) {
+            return rc(Ipc::ExitCode::Unavailable);
+        }
+        Ipc::IpcClient client(socketPath);
+        Ipc::IpcMessage reply;
+        QString err;
+        if (!client.sendRequest({Ipc::kProtocolVersion, 1, QStringLiteral("account.remove"),
+                                 {{QStringLiteral("account"), target}}},
+                                &reply, &err)) {
+            CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+            return rc(Ipc::ExitCode::Unavailable);
+        }
+        if (!reply.ok) {
+            const auto code = reply.code ? static_cast<Ipc::ExitCode>(reply.code) : Ipc::ExitCode::Error;
+            CliOutput::printError(reply.error, json, code);
+            return rc(code);
+        }
+        CliOutput::printMessage(reply.message, json);
+        return 0;
+    }
+    if (sub == QStringLiteral("enable") || sub == QStringLiteral("disable")) {
+        if (args.size() != 1) {
+            CliOutput::printError(QStringLiteral("Usage: khat account %1 <id|email>").arg(sub),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        const bool enable = sub == QStringLiteral("enable");
+        return applyAccountPatch(paths, socketPath, args.first(),
+                                 {{QStringLiteral("enabled"), enable}}, json,
+                                 enable ? QStringLiteral("Account enabled.")
+                                        : QStringLiteral("Account disabled."));
+    }
+    if (sub == QStringLiteral("rename")) {
+        if (args.size() != 2) {
+            CliOutput::printError(QStringLiteral("Usage: khat account rename <id|email> <display-name>"),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        return applyAccountPatch(paths, socketPath, args.at(0),
+                                 {{QStringLiteral("display_name"), args.at(1)}}, json,
+                                 QStringLiteral("Account display name updated."));
+    }
+    if (sub == QStringLiteral("pubsub")) {
+        if (args.isEmpty()) {
+            CliOutput::printError(QStringLiteral("Usage: khat account pubsub status|set|clear ..."),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        const QString psub = args.takeFirst();
+        if (psub == QStringLiteral("status")) {
+            QJsonObject status;
+            bool running = false;
+            const int code = fetchStatus(paths, socketPath, json, &status, &running);
+            if (code != 0) {
+                return code;
+            }
+            const QString filter = args.isEmpty() ? QString() : args.first();
+            const QJsonArray accounts = status.value(QStringLiteral("config")).toObject()
+                                            .value(QStringLiteral("accounts")).toArray();
+            QHash<QString, QJsonObject> states;
+            for (const QJsonValue &v : status.value(QStringLiteral("states")).toArray()) {
+                const QJsonObject o = v.toObject();
+                states.insert(o.value(QStringLiteral("id")).toString(), o);
+            }
+            QJsonArray outArr;
+            for (const QJsonValue &v : accounts) {
+                const QJsonObject a = v.toObject();
+                const QString id = a.value(QStringLiteral("id")).toString();
+                const QString email = a.value(QStringLiteral("email")).toString();
+                if (!filter.isEmpty() && id != filter
+                    && email.compare(filter, Qt::CaseInsensitive) != 0) {
+                    continue;
+                }
+                const QJsonObject st = states.value(id);
+                outArr.append(QJsonObject{
+                    {QStringLiteral("id"), id},
+                    {QStringLiteral("email"), email},
+                    {QStringLiteral("topic"), a.value(QStringLiteral("pubsub_topic")).toString()},
+                    {QStringLiteral("subscription"), a.value(QStringLiteral("pubsub_subscription")).toString()},
+                    {QStringLiteral("status"), st.value(QStringLiteral("push")).toString()},
+                    {QStringLiteral("healthy"), st.value(QStringLiteral("pushHealthy")).toBool()},
+                    {QStringLiteral("hasGrant"), st.value(QStringLiteral("hasPubSubGrant")).toBool()},
+                });
+            }
+            if (!filter.isEmpty() && outArr.isEmpty()) {
+                CliOutput::printError(QStringLiteral("Account not found: %1").arg(filter),
+                                      json, Ipc::ExitCode::Error);
+                return rc(Ipc::ExitCode::Error);
+            }
+            if (json) {
+                CliOutput::printJson({{QStringLiteral("daemonRunning"), running},
+                                      {QStringLiteral("accounts"), outArr}});
+            } else if (outArr.isEmpty()) {
+                QTextStream(stdout) << "No accounts configured.\n";
+            } else {
+                QTextStream out(stdout);
+                for (const QJsonValue &v : outArr) {
+                    const QJsonObject o = v.toObject();
+                    const QString topic = o.value(QStringLiteral("topic")).toString();
+                    out << o.value(QStringLiteral("email")).toString() << ": ";
+                    if (topic.isEmpty()) {
+                        out << "not configured\n";
+                    } else {
+                        out << topic;
+                        const QString subName = o.value(QStringLiteral("subscription")).toString();
+                        if (!subName.isEmpty()) {
+                            out << " (sub: " << subName << ")";
+                        }
+                        if (running) {
+                            const QString ps = o.value(QStringLiteral("status")).toString();
+                            if (!ps.isEmpty()) {
+                                out << " — " << ps;
+                            }
+                        }
+                        out << '\n';
+                    }
+                }
+            }
+            return 0;
+        }
+        if (psub == QStringLiteral("set")) {
+            QString topic;
+            QString subscription;
+            QString optErr;
+            if (!takeOptionValue(&args, QStringLiteral("--topic"), &topic, &optErr)
+                || !takeOptionValue(&args, QStringLiteral("--subscription"), &subscription, &optErr)) {
+                CliOutput::printError(optErr, json, Ipc::ExitCode::Usage);
+                return rc(Ipc::ExitCode::Usage);
+            }
+            if (args.size() != 1 || topic.isEmpty()) {
+                CliOutput::printError(
+                    QStringLiteral("Usage: khat account pubsub set <id|email> --topic <topic> [--subscription <sub>]"),
+                    json, Ipc::ExitCode::Usage);
+                return rc(Ipc::ExitCode::Usage);
+            }
+            QJsonObject patch{{QStringLiteral("pubsub_topic"), topic}};
+            if (!subscription.isEmpty()) {
+                patch.insert(QStringLiteral("pubsub_subscription"), subscription);
+            } else {
+                patch.insert(QStringLiteral("pubsub_subscription"), QJsonValue::Null);
+            }
+            return applyAccountPatch(paths, socketPath, args.first(), patch, json,
+                                     QStringLiteral("Pub/Sub settings updated. Reauthorize the account if it lacks Pub/Sub permission."));
+        }
+        if (psub == QStringLiteral("clear")) {
+            if (args.size() != 1) {
+                CliOutput::printError(QStringLiteral("Usage: khat account pubsub clear <id|email>"),
+                                      json, Ipc::ExitCode::Usage);
+                return rc(Ipc::ExitCode::Usage);
+            }
+            return applyAccountPatch(paths, socketPath, args.first(),
+                                     {{QStringLiteral("pubsub_topic"), QJsonValue::Null},
+                                      {QStringLiteral("pubsub_subscription"), QJsonValue::Null}},
+                                     json, QStringLiteral("Pub/Sub settings cleared."));
+        }
+        CliOutput::printError(QStringLiteral("Unknown pubsub subcommand: %1").arg(psub),
+                              json, Ipc::ExitCode::Usage);
+        return rc(Ipc::ExitCode::Usage);
+    }
+
+    CliOutput::printError(QStringLiteral("Unknown account subcommand: %1").arg(sub),
+                          json, Ipc::ExitCode::Usage);
+    return rc(Ipc::ExitCode::Usage);
+}
+
+int runNotifyCommand(QStringList args, const AppPaths &paths, const QString &socketPath, bool json)
+{
+    if (args.isEmpty()) {
+        CliOutput::printHelp(QStringLiteral("notify"));
+        return rc(Ipc::ExitCode::Usage);
+    }
+    const QString sub = args.takeFirst();
+    if (sub == QStringLiteral("show")) {
+        QJsonObject status;
+        bool running = false;
+        const int code = fetchStatus(paths, socketPath, json, &status, &running);
+        if (code != 0) {
+            return code;
+        }
+        CliOutput::printNotifications(status.value(QStringLiteral("config")).toObject(), json);
+        return 0;
+    }
+    if (sub == QStringLiteral("enable") || sub == QStringLiteral("disable")) {
+        const bool enabled = sub == QStringLiteral("enable");
+        return applyConfigPatch(paths, socketPath,
+                                {{QStringLiteral("notifications"),
+                                  QJsonObject{{QStringLiteral("enabled"), enabled}}}},
+                                json,
+                                enabled ? QStringLiteral("Desktop notifications enabled.")
+                                        : QStringLiteral("Desktop notifications disabled."));
+    }
+    if (sub == QStringLiteral("preview") || sub == QStringLiteral("updates")) {
+        if (args.size() != 1) {
+            CliOutput::printError(QStringLiteral("Usage: khat notify %1 on|off").arg(sub),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        bool val = false;
+        if (!parseBoolValue(args.first(), &val)) {
+            CliOutput::printError(QStringLiteral("Expected on/off or true/false."),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        const QString key = sub == QStringLiteral("preview")
+            ? QStringLiteral("show_preview")
+            : QStringLiteral("include_updates");
+        return applyConfigPatch(paths, socketPath,
+                                {{QStringLiteral("notifications"), QJsonObject{{key, val}}}},
+                                json,
+                                QStringLiteral("Updated %1 to %2.")
+                                    .arg(sub, val ? QStringLiteral("on") : QStringLiteral("off")));
+    }
+    if (sub == QStringLiteral("interval")) {
+        if (args.size() != 1) {
+            CliOutput::printError(QStringLiteral("Usage: khat notify interval <5..1440>"),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        bool ok = false;
+        const int minutes = args.first().toInt(&ok);
+        if (!ok || minutes < kMinPollIntervalMinutes || minutes > kMaxPollIntervalMinutes) {
+            CliOutput::printError(
+                QStringLiteral("Interval must be an integer between %1 and %2 minutes.")
+                    .arg(kMinPollIntervalMinutes)
+                    .arg(kMaxPollIntervalMinutes),
+                json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        return applyConfigPatch(paths, socketPath,
+                                {{QStringLiteral("notifications"),
+                                  QJsonObject{{QStringLiteral("poll_interval_minutes"), minutes}}}},
+                                json,
+                                QStringLiteral("Check interval set to %1.")
+                                    .arg(CliOutput::formatInterval(minutes)));
+    }
+    if (sub == QStringLiteral("test")) {
+        return runNotifyTest(socketPath, json);
+    }
+    CliOutput::printError(QStringLiteral("Unknown notify subcommand: %1").arg(sub),
+                          json, Ipc::ExitCode::Usage);
+    return rc(Ipc::ExitCode::Usage);
+}
+
+int runConfigCommand(QStringList args, const AppPaths &paths, const QString &socketPath, bool json)
+{
+    if (args.isEmpty()) {
+        CliOutput::printHelp(QStringLiteral("config"));
+        return rc(Ipc::ExitCode::Usage);
+    }
+    const QString sub = args.takeFirst();
+    if (sub == QStringLiteral("path")) {
+        if (json) {
+            CliOutput::printJson({
+                {QStringLiteral("configFile"), paths.configFile},
+                {QStringLiteral("oauthClientFile"), paths.oauthClientFile},
+                {QStringLiteral("stateFile"), paths.stateFile},
+                {QStringLiteral("runtimeDir"), paths.runtimeDir},
+                {QStringLiteral("socketPath"), socketPath},
+            });
+        } else {
+            QTextStream(stdout)
+                << "config:       " << paths.configFile << '\n'
+                << "oauth-client: " << paths.oauthClientFile << '\n'
+                << "state:        " << paths.stateFile << '\n'
+                << "runtime:      " << paths.runtimeDir << '\n'
+                << "socket:       " << socketPath << '\n';
+        }
+        return 0;
+    }
+    if (sub == QStringLiteral("validate")) {
+        return runValidateConfig(paths, socketPath, json);
+    }
+    if (sub == QStringLiteral("show")) {
+        ConfigStore store(paths.configFile);
+        QString err;
+        if (!store.load(&err)) {
+            CliOutput::printError(err, json, Ipc::ExitCode::ConfigError);
+            return rc(Ipc::ExitCode::ConfigError);
+        }
+        CliOutput::printConfig(appConfigToJson(store.config()), paths.configFile, json);
+        return 0;
+    }
+    if (sub == QStringLiteral("get")) {
+        if (args.size() != 1) {
+            CliOutput::printError(QStringLiteral("Usage: khat config get <key>"),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        ConfigStore store(paths.configFile);
+        QString err;
+        if (!store.load(&err)) {
+            CliOutput::printError(err, json, Ipc::ExitCode::ConfigError);
+            return rc(Ipc::ExitCode::ConfigError);
+        }
+        const QString key = args.first();
+        const QJsonObject root = appConfigToJson(store.config());
+        QJsonValue val = QJsonValue::Undefined;
+        if (root.contains(key)) {
+            val = root.value(key);
+        } else if (key.startsWith(QStringLiteral("notifications."))) {
+            const QString child = key.mid(QStringLiteral("notifications.").size());
+            const QJsonObject n = root.value(QStringLiteral("notifications")).toObject();
+            if (n.contains(child)) {
+                val = n.value(child);
+            }
+        }
+        if (val.isUndefined()) {
+            CliOutput::printError(QStringLiteral("Unknown configuration key: %1").arg(key),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        if (json) {
+            CliOutput::printJson({{QStringLiteral("key"), key}, {QStringLiteral("value"), val}});
+        } else if (val.isBool()) {
+            QTextStream(stdout) << (val.toBool() ? "true" : "false") << '\n';
+        } else if (val.isDouble()) {
+            QTextStream(stdout) << val.toInt() << '\n';
+        } else if (val.isString()) {
+            QTextStream(stdout) << val.toString() << '\n';
+        } else {
+            QTextStream(stdout) << QJsonDocument(QJsonObject{{key, val}}).toJson(QJsonDocument::Indented);
+        }
+        return 0;
+    }
+    if (sub == QStringLiteral("set")) {
+        if (args.size() != 2) {
+            CliOutput::printError(QStringLiteral("Usage: khat config set <key> <value>"),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        const QString key = args.at(0);
+        const QString raw = args.at(1);
+        if (key == QStringLiteral("run_in_background")) {
+            bool b = false;
+            if (!parseBoolValue(raw, &b)) {
+                CliOutput::printError(QStringLiteral("run_in_background requires true/false or on/off."),
+                                      json, Ipc::ExitCode::Usage);
+                return rc(Ipc::ExitCode::Usage);
+            }
+            return applyConfigPatch(paths, socketPath, {{key, b}}, json,
+                                    QStringLiteral("Set %1 to %2.").arg(key, b ? "true" : "false"));
+        }
+        if (key == QStringLiteral("notifications.enabled")
+            || key == QStringLiteral("notifications.show_preview")
+            || key == QStringLiteral("notifications.include_updates")) {
+            bool b = false;
+            if (!parseBoolValue(raw, &b)) {
+                CliOutput::printError(QStringLiteral("%1 requires true/false or on/off.").arg(key),
+                                      json, Ipc::ExitCode::Usage);
+                return rc(Ipc::ExitCode::Usage);
+            }
+            const QString child = key.mid(QStringLiteral("notifications.").size());
+            return applyConfigPatch(paths, socketPath,
+                                    {{QStringLiteral("notifications"), QJsonObject{{child, b}}}},
+                                    json,
+                                    QStringLiteral("Set %1 to %2.").arg(key, b ? "true" : "false"));
+        }
+        if (key == QStringLiteral("notifications.poll_interval_minutes")) {
+            bool ok = false;
+            const int minutes = raw.toInt(&ok);
+            if (!ok || minutes < kMinPollIntervalMinutes || minutes > kMaxPollIntervalMinutes) {
+                CliOutput::printError(
+                    QStringLiteral("notifications.poll_interval_minutes must be between %1 and %2.")
+                        .arg(kMinPollIntervalMinutes)
+                        .arg(kMaxPollIntervalMinutes),
+                    json, Ipc::ExitCode::Usage);
+                return rc(Ipc::ExitCode::Usage);
+            }
+            return applyConfigPatch(paths, socketPath,
+                                    {{QStringLiteral("notifications"),
+                                      QJsonObject{{QStringLiteral("poll_interval_minutes"), minutes}}}},
+                                    json,
+                                    QStringLiteral("Set %1 to %2.").arg(key).arg(minutes));
+        }
+        CliOutput::printError(QStringLiteral("Unsupported configuration key: %1").arg(key),
+                              json, Ipc::ExitCode::Usage);
+        return rc(Ipc::ExitCode::Usage);
+    }
+
+    CliOutput::printError(QStringLiteral("Unknown config subcommand: %1").arg(sub),
+                          json, Ipc::ExitCode::Usage);
+    return rc(Ipc::ExitCode::Usage);
+}
+
+int runOAuthCommand(QStringList args, const AppPaths &paths, const QString &socketPath, bool json)
+{
+    if (args.isEmpty() || args.first() != QStringLiteral("status")) {
+        CliOutput::printError(QStringLiteral("Usage: khat oauth status [--json]"),
+                              json, Ipc::ExitCode::Usage);
+        return rc(Ipc::ExitCode::Usage);
+    }
+    if (Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
+        Ipc::IpcClient client(socketPath);
+        Ipc::IpcMessage reply;
+        QString err;
+        if (!client.sendRequest({Ipc::kProtocolVersion, 1, QStringLiteral("oauth.status"), {}},
+                                &reply, &err)) {
+            CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+            return rc(Ipc::ExitCode::Unavailable);
+        }
+        if (!reply.ok) {
+            CliOutput::printError(reply.error, json, static_cast<Ipc::ExitCode>(reply.code));
+            return reply.code ? reply.code : rc(Ipc::ExitCode::Error);
+        }
+        CliOutput::printOAuthStatus(reply.data, true, json);
+        return 0;
+    }
+
+    // Read-only offline diagnostics via khatd --validate-config --json.
+    QJsonObject payload;
+    const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
+    if (!daemonExe.isEmpty()) {
+        QProcess proc;
+        proc.start(daemonExe, {QStringLiteral("--validate-config"), QStringLiteral("--json")});
+        if (proc.waitForFinished(5000)) {
+            const QJsonDocument doc = QJsonDocument::fromJson(proc.readAllStandardOutput());
+            if (doc.isObject()) {
+                payload.insert(QStringLiteral("client"),
+                               doc.object().value(QStringLiteral("oauthClient")).toObject());
+            }
+        }
+    }
+    ConfigStore store(paths.configFile);
+    QString err;
+    if (store.load(&err)) {
+        QJsonArray accounts;
+        for (const AccountConfig &a : store.config().accounts) {
+            accounts.append(QJsonObject{
+                {QStringLiteral("id"), a.id},
+                {QStringLiteral("email"), a.email},
+                {QStringLiteral("enabled"), a.enabled},
+                {QStringLiteral("authorized"), QJsonValue::Null},
+                {QStringLiteral("pubsubConfigured"), !a.pubsubTopic.isEmpty()},
+            });
+        }
+        payload.insert(QStringLiteral("accounts"), accounts);
+    }
+    CliOutput::printOAuthStatus(payload, false, json);
+    return 0;
+}
+
+int runServiceCommand(QStringList args, const AppPaths &paths, const QString &socketPath, bool json)
+{
+    if (args.isEmpty()) {
+        CliOutput::printHelp(QStringLiteral("service"));
+        return rc(Ipc::ExitCode::Usage);
+    }
+    const QString sub = args.takeFirst();
+    if (sub == QStringLiteral("status")) {
+        QJsonObject status;
+        bool running = false;
+        const int code = fetchStatus(paths, socketPath, json, &status, &running);
+        if (code != 0) {
+            return code;
+        }
+        CliOutput::printStatus(status, running, json);
+        return 0;
+    }
+    if (sub == QStringLiteral("start")) {
+        if (Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
+            CliOutput::printMessage(QStringLiteral("khatd is already running."), json);
+            return 0;
+        }
+        ServiceControl sc;
+        const ServiceStatus st = sc.status();
+        const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
+        if (st.systemdAvailable && st.unitInstalled && st.enabled
+            && sc.unitMatchesExecutable(st, daemonExe)) {
+            QString err;
+            if (sc.start(&err)) {
+                CliOutput::printMessage(QStringLiteral("Started khat.service."), json);
+                return 0;
+            }
+        }
+        QString err;
+        if (!ensureDaemonRunning(socketPath, json, &err)) {
+            CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+            return rc(Ipc::ExitCode::Unavailable);
+        }
+        CliOutput::printMessage(QStringLiteral("khatd started."), json);
+        return 0;
+    }
+    if (sub == QStringLiteral("stop") || sub == QStringLiteral("quit")) {
+        ServiceControl sc;
+        const ServiceStatus st = sc.status();
+        const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
+        if (st.active && sc.unitMatchesExecutable(st, daemonExe)) {
+            sc.stop();
+        }
+        return stopDaemonProcesses(paths, false, json);
+    }
+    if (sub == QStringLiteral("restart")) {
+        ServiceControl sc;
+        const ServiceStatus st = sc.status();
+        const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
+        if (st.systemdAvailable && st.unitInstalled && st.active
+            && sc.unitMatchesExecutable(st, daemonExe)) {
+            QString err;
+            if (sc.restart(&err)) {
+                CliOutput::printMessage(QStringLiteral("Restarted khat.service."), json);
+                return 0;
+            }
+        }
+        stopDaemonProcesses(paths, true, false);
+        QString err;
+        if (!ensureDaemonRunning(socketPath, json, &err)) {
+            CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+            return rc(Ipc::ExitCode::Unavailable);
+        }
+        CliOutput::printMessage(QStringLiteral("khatd restarted."), json);
+        return 0;
+    }
+    if (sub == QStringLiteral("pause") || sub == QStringLiteral("resume")) {
+        if (!Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
+            CliOutput::printError(QStringLiteral("khatd is not running."),
+                                  json, Ipc::ExitCode::Unavailable);
+            return rc(Ipc::ExitCode::Unavailable);
+        }
+        Ipc::IpcClient client(socketPath);
+        Ipc::IpcMessage reply;
+        QString err;
+        const QString cmd = sub == QStringLiteral("pause")
+            ? QStringLiteral("service.pause")
+            : QStringLiteral("service.resume");
+        if (!client.sendRequest({Ipc::kProtocolVersion, 1, cmd, {}}, &reply, &err)) {
+            CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+            return rc(Ipc::ExitCode::Unavailable);
+        }
+        if (!reply.ok) {
+            CliOutput::printError(reply.error, json, static_cast<Ipc::ExitCode>(reply.code));
+            return reply.code ? reply.code : rc(Ipc::ExitCode::Error);
+        }
+        CliOutput::printMessage(reply.message, json);
+        return 0;
+    }
+    if (sub == QStringLiteral("background")) {
+        if (args.size() != 1) {
+            CliOutput::printError(QStringLiteral("Usage: khat service background on|off"),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        bool enabled = false;
+        if (!parseBoolValue(args.first(), &enabled)) {
+            CliOutput::printError(QStringLiteral("Expected on/off or true/false."),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        return applyConfigPatch(paths, socketPath,
+                                {{QStringLiteral("run_in_background"), enabled}}, json,
+                                enabled ? QStringLiteral("Run in background enabled.")
+                                        : QStringLiteral("Run in background disabled."));
+    }
+    if (sub == QStringLiteral("autostart")) {
+        const QString action = args.isEmpty() ? QStringLiteral("status") : args.first();
+        if (action != QStringLiteral("status") && action != QStringLiteral("enable")
+            && action != QStringLiteral("disable")) {
+            CliOutput::printError(QStringLiteral("Usage: khat service autostart status|enable|disable"),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        if (Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
+            Ipc::IpcClient client(socketPath);
+            Ipc::IpcMessage reply;
+            QString err;
+            if (!client.sendRequest({Ipc::kProtocolVersion, 1, QStringLiteral("service.autostart"),
+                                     {{QStringLiteral("action"), action}}},
+                                    &reply, &err)) {
+                CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+                return rc(Ipc::ExitCode::Unavailable);
+            }
+            if (!reply.ok) {
+                CliOutput::printError(reply.error, json, static_cast<Ipc::ExitCode>(reply.code));
+                return reply.code ? reply.code : rc(Ipc::ExitCode::Unavailable);
+            }
+            if (action == QStringLiteral("status")) {
+                CliOutput::printAutostart(reply.data, json);
+            } else {
+                CliOutput::printMessage(reply.message, json, reply.data);
+            }
+            return 0;
+        }
+        ServiceControl sc;
+        QString err;
+        bool ok = true;
+        if (action == QStringLiteral("enable")) {
+            ok = sc.enable(&err);
+        } else if (action == QStringLiteral("disable")) {
+            ok = sc.disable(&err);
+        }
+        const QJsonObject data = autostartToJson(sc.status());
+        if (!ok) {
+            CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+            return rc(Ipc::ExitCode::Unavailable);
+        }
+        if (action == QStringLiteral("status")) {
+            CliOutput::printAutostart(data, json);
+        } else {
+            CliOutput::printMessage(action == QStringLiteral("enable")
+                                        ? QStringLiteral("Start at login enabled.")
+                                        : QStringLiteral("Start at login disabled."),
+                                    json, data);
+        }
+        return 0;
+    }
+    if (sub == QStringLiteral("logs")) {
+        const QString journalctl = QStandardPaths::findExecutable(QStringLiteral("journalctl"));
+        if (journalctl.isEmpty()) {
+            CliOutput::printError(QStringLiteral("journalctl is not available."),
+                                  json, Ipc::ExitCode::Unavailable);
+            return rc(Ipc::ExitCode::Unavailable);
+        }
+        const bool follow = takeFlag(&args, QStringLiteral("-f"), QStringLiteral("--follow"));
+        QString lines = QStringLiteral("50");
+        QString optErr;
+        if (!takeOptionValue(&args, QStringLiteral("-n"), &lines, &optErr, QStringLiteral("--lines"))) {
+            CliOutput::printError(optErr, json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        QByteArray bin = QFile::encodeName(journalctl);
+        QByteArray unit = QByteArrayLiteral("khat.service");
+        QByteArray nFlag = lines.toLocal8Bit();
+        QVector<QByteArray> storage{bin, "--user", "-u", unit, "-n", nFlag};
+        if (follow) {
+            storage.append("-f");
+        }
+        QVector<char *> argv;
+        for (QByteArray &s : storage) {
+            argv.append(s.data());
+        }
+        argv.append(nullptr);
+        ::execv(bin.constData(), argv.data());
+        CliOutput::printError(QStringLiteral("Failed to execute journalctl."),
+                              json, Ipc::ExitCode::Unavailable);
+        return rc(Ipc::ExitCode::Unavailable);
+    }
+
+    CliOutput::printError(QStringLiteral("Unknown service subcommand: %1").arg(sub),
+                          json, Ipc::ExitCode::Usage);
+    return rc(Ipc::ExitCode::Usage);
+}
+
+} // namespace
+
+int runForegroundDaemon(const QString &daemonExe)
+{
+    if (daemonExe.isEmpty()) {
+        CliOutput::printError(QStringLiteral("Cannot find the khatd background service binary."),
+                              false, Ipc::ExitCode::Unavailable);
+        return rc(Ipc::ExitCode::Unavailable);
+    }
+    const QByteArray exePath = QFile::encodeName(daemonExe);
+    QByteArray exeName = QFileInfo(daemonExe).fileName().toLocal8Bit();
+    char *const arguments[] = {exeName.data(), const_cast<char *>("--foreground"), nullptr};
+    ::execv(exePath.constData(), arguments);
+    CliOutput::printError(QStringLiteral("Failed to execute khatd."),
+                          false, Ipc::ExitCode::Unavailable);
+    return rc(Ipc::ExitCode::Unavailable);
+}
+
+int stopDaemonProcesses(const AppPaths &paths, bool quiet, bool json)
+{
+    bool confirmedRunning = false;
+    bool socketWasPresent = false;
+    const QString socketPath = Ipc::instanceSocketPath(paths.runtimeDir);
+    Ipc::IpcClient client(socketPath);
+
+    if (QFileInfo::exists(socketPath)) {
+        socketWasPresent = true;
+        QString response;
+        QString error;
+        confirmedRunning = client.sendLegacyCommand(QStringLiteral("quit"), &response, &error, 3000);
+        const QDeadlineTimer deadline(3000);
+        while (deadline.remainingTime() > 0 && QFileInfo::exists(socketPath)) {
+            QThread::msleep(100);
+        }
+    }
+
+    const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
+    const QString selfExe = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
+    QList<pid_t> targets = matchingDaemonPids(daemonExe, selfExe);
+    if (targets.isEmpty() && !confirmedRunning && socketWasPresent
+        && QFileInfo::exists(socketPath)) {
+        if (!quiet) {
+            CliOutput::printMessage(QStringLiteral("khat is not running."), json);
+        }
+        return 0;
+    }
+
+    const bool ranAnywhere = confirmedRunning || !targets.isEmpty() || socketWasPresent;
+    for (const pid_t pid : targets) {
+        ::kill(pid, SIGTERM);
+    }
+
+    const QDeadlineTimer gracefulDeadline(3000);
+    while (!targets.isEmpty() && gracefulDeadline.remainingTime() > 0) {
+        QThread::msleep(150);
+        targets = matchingDaemonPids(daemonExe, selfExe);
+    }
+
+    int forced = 0;
+    for (const pid_t pid : targets) {
+        ::kill(pid, SIGKILL);
+        ++forced;
+    }
+    const QDeadlineTimer killDeadline(2000);
+    while (!matchingDaemonPids(daemonExe, selfExe).isEmpty() && killDeadline.remainingTime() > 0) {
+        QThread::msleep(150);
+    }
+
+    if (!quiet) {
+        if (!ranAnywhere) {
+            CliOutput::printMessage(QStringLiteral("khat is not running."), json);
+        } else {
+            QJsonObject extra;
+            if (forced > 0) {
+                extra.insert(QStringLiteral("forceKilled"), forced);
+            }
+            CliOutput::printMessage(
+                forced > 0 ? QStringLiteral("khat stopped (force-killed %1 process(es)).").arg(forced)
+                           : QStringLiteral("khat stopped."),
+                json, extra);
+        }
+    }
+    return 0;
+}
+
+int runSubcommand(const QStringList &rawArgs, const AppPaths &paths)
+{
+    QStringList args = rawArgs;
+    const bool json = takeFlag(&args, QStringLiteral("--json"));
+    if (args.isEmpty()) {
+        CliOutput::printHelp();
+        return rc(Ipc::ExitCode::Usage);
+    }
+
+    const QString cmd = args.takeFirst();
+    const QString socketPath = Ipc::instanceSocketPath(paths.runtimeDir);
+
+    if (cmd == QStringLiteral("help")) {
+        CliOutput::printHelp(args.isEmpty() ? QString() : args.first());
+        return 0;
+    }
+    if (cmd == QStringLiteral("version")) {
+        CliOutput::printVersion(json);
+        return 0;
+    }
+    if (cmd == QStringLiteral("status")) {
+        QJsonObject status;
+        bool running = false;
+        const int code = fetchStatus(paths, socketPath, json, &status, &running);
+        if (code != 0) {
+            return code;
+        }
+        CliOutput::printStatus(status, running, json);
+        return 0;
+    }
+    if (cmd == QStringLiteral("check")) {
+        QString account;
+        QString optErr;
+        if (!takeOptionValue(&args, QStringLiteral("--account"), &account, &optErr)) {
+            CliOutput::printError(optErr, json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        if (!args.isEmpty()) {
+            CliOutput::printError(QStringLiteral("Usage: khat check [--account <id|email>] [--json]"),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
+        }
+        return runCheck(socketPath, account, json);
+    }
+    if (cmd == QStringLiteral("account")) {
+        return runAccountCommand(args, paths, socketPath, json);
+    }
+    if (cmd == QStringLiteral("notify")) {
+        return runNotifyCommand(args, paths, socketPath, json);
+    }
+    if (cmd == QStringLiteral("config")) {
+        return runConfigCommand(args, paths, socketPath, json);
+    }
+    if (cmd == QStringLiteral("oauth")) {
+        return runOAuthCommand(args, paths, socketPath, json);
+    }
+    if (cmd == QStringLiteral("service")) {
+        return runServiceCommand(args, paths, socketPath, json);
+    }
+    if (cmd == QStringLiteral("settings")) {
+        const QString sub = args.isEmpty() ? QStringLiteral("open") : args.first();
+        if (sub == QStringLiteral("close")) {
+            if (!QFileInfo::exists(socketPath)) {
+                return 0;
+            }
+            Ipc::IpcClient client(socketPath);
+            QString err;
+            if (!client.sendLegacyCommand(QStringLiteral("close-settings"), nullptr, &err)) {
+                CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+                return rc(Ipc::ExitCode::Unavailable);
+            }
+            CliOutput::printMessage(QStringLiteral("Settings closed."), json);
+            return 0;
+        }
+        if (sub == QStringLiteral("open")) {
+            if (KHAT_HAS_GUI == 0) {
+                CliOutput::printError(
+                    QStringLiteral("GUI frontend (khat-settings) is not installed. "
+                                   "Re-run install.sh --both (or --gui) to install it."),
+                    json, Ipc::ExitCode::NotInstalled);
+                return rc(Ipc::ExitCode::NotInstalled);
+            }
+            if (!ensureDaemonRunning(socketPath, json, nullptr)) {
+                return rc(Ipc::ExitCode::Unavailable);
+            }
+            Ipc::IpcClient client(socketPath);
+            QString resp;
+            QString err;
+            if (!client.sendLegacyCommand(QStringLiteral("show-settings"), &resp, &err)) {
+                CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+                return rc(Ipc::ExitCode::Unavailable);
+            }
+            CliOutput::printMessage(resp, json);
+            return 0;
+        }
+        CliOutput::printError(QStringLiteral("Usage: khat settings open|close"),
+                              json, Ipc::ExitCode::Usage);
+        return rc(Ipc::ExitCode::Usage);
+    }
+    if (cmd == QStringLiteral("privacy")) {
+        const bool openBrowser = takeFlag(&args, QStringLiteral("--open"));
+        CliOutput::printPrivacy(json);
+        if (openBrowser) {
+            const QString xdg = QStandardPaths::findExecutable(QStringLiteral("xdg-open"));
+            if (!xdg.isEmpty()) {
+                QProcess::startDetached(xdg, {QString::fromLatin1(Ipc::kPrivacyPolicyUrl)});
+            } else {
+                CliOutput::printError(QStringLiteral("xdg-open is not available."),
+                                      json, Ipc::ExitCode::Unavailable);
+                return rc(Ipc::ExitCode::Unavailable);
+            }
+        }
+        return 0;
+    }
+
+    CliOutput::printError(QStringLiteral("Unknown command '%1'. Run 'khat help' for usage.").arg(cmd),
+                          json, Ipc::ExitCode::Usage);
+    return rc(Ipc::ExitCode::Usage);
+}
+
+} // namespace CliCommands

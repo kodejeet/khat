@@ -1,121 +1,15 @@
+#include "cli/CliCommands.h"
+#include "cli/CliOutput.h"
 #include "config/AppPaths.h"
 #include "ipc/DaemonLauncher.h"
 #include "ipc/IpcClient.h"
 #include "ipc/IpcProtocol.h"
-#include "ipc/ProcessMatch.h"
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
-#include <QDeadlineTimer>
-#include <QDir>
 #include <QFileInfo>
 #include <QTextStream>
-#include <QThread>
-
-#include <csignal>
-#include <unistd.h>
-
-namespace {
-int fail(const QString &message, Ipc::ExitCode code = Ipc::ExitCode::Error)
-{
-    QTextStream(stderr) << "khat: " << message << '\n';
-    return static_cast<int>(code);
-}
-
-QString resolveLegacyKhatPath()
-{
-    return QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
-}
-
-QList<pid_t> matchingDaemonPids(const QString &daemonExe, const QString &selfExe)
-{
-    QList<pid_t> pids;
-    if (!daemonExe.isEmpty()) {
-        pids.append(ProcessMatch::findProcessesByExecutables({daemonExe}));
-    }
-    if (!selfExe.isEmpty()) {
-        for (const pid_t pid : ProcessMatch::findLegacyDaemons(selfExe)) {
-            if (!pids.contains(pid)) {
-                pids.append(pid);
-            }
-        }
-    }
-    return pids;
-}
-
-int stopKhat(const AppPaths &paths)
-{
-    bool confirmedRunning = false;
-    bool socketWasPresent = false;
-    const QString socketPath = Ipc::instanceSocketPath(paths.runtimeDir);
-    Ipc::IpcClient client(socketPath);
-
-    if (QFileInfo::exists(socketPath)) {
-        socketWasPresent = true;
-        QString response;
-        QString error;
-        confirmedRunning = client.sendLegacyCommand(QStringLiteral("quit"), &response, &error, 3000);
-        const QDeadlineTimer deadline(3000);
-        while (deadline.remainingTime() > 0 && QFileInfo::exists(socketPath)) {
-            QThread::msleep(100);
-        }
-    }
-
-    const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
-    const QString selfExe = resolveLegacyKhatPath();
-    QList<pid_t> targets = matchingDaemonPids(daemonExe, selfExe);
-    if (targets.isEmpty() && !confirmedRunning && socketWasPresent
-        && QFileInfo::exists(socketPath)) {
-        QTextStream(stdout) << "khat is not running.\n";
-        return 0;
-    }
-
-    const bool ranAnywhere = confirmedRunning || !targets.isEmpty() || socketWasPresent;
-    for (const pid_t pid : targets) {
-        ::kill(pid, SIGTERM);
-    }
-
-    const QDeadlineTimer gracefulDeadline(3000);
-    while (!targets.isEmpty() && gracefulDeadline.remainingTime() > 0) {
-        QThread::msleep(150);
-        targets = matchingDaemonPids(daemonExe, selfExe);
-    }
-
-    int forced = 0;
-    for (const pid_t pid : targets) {
-        ::kill(pid, SIGKILL);
-        ++forced;
-    }
-    const QDeadlineTimer killDeadline(2000);
-    while (!matchingDaemonPids(daemonExe, selfExe).isEmpty() && killDeadline.remainingTime() > 0) {
-        QThread::msleep(150);
-    }
-
-    if (!ranAnywhere) {
-        QTextStream(stdout) << "khat is not running.\n";
-        return 0;
-    }
-    QTextStream(stdout) << "khat stopped.\n";
-    if (forced > 0) {
-        QTextStream(stdout) << "khat had to force-kill " << forced << " process(es).\n";
-    }
-    return 0;
-}
-
-int runForegroundDaemon(const QString &daemonExe)
-{
-    if (daemonExe.isEmpty()) {
-        return fail(QStringLiteral("Cannot find the khatd background service binary."),
-                    Ipc::ExitCode::Unavailable);
-    }
-    const QByteArray exePath = QFile::encodeName(daemonExe);
-    QByteArray exeName = QFileInfo(daemonExe).fileName().toLocal8Bit();
-    char *const arguments[] = {exeName.data(), const_cast<char *>("--foreground"), nullptr};
-    ::execv(exePath.constData(), arguments);
-    return fail(QStringLiteral("Failed to execute khatd."), Ipc::ExitCode::Unavailable);
-}
-} // namespace
 
 int main(int argc, char *argv[])
 {
@@ -124,11 +18,30 @@ int main(int argc, char *argv[])
     QCoreApplication::setApplicationVersion(QStringLiteral(KHAT_VERSION));
     QCoreApplication::setOrganizationName(QStringLiteral("khat"));
 
+    const AppPaths paths = AppPaths::defaults();
+    const QString socketPath = Ipc::instanceSocketPath(paths.runtimeDir);
+    const QStringList rawArgs = app.arguments().mid(1);
+
+    // Subcommand dispatch when the first argument is not a legacy flag.
+    if (!rawArgs.isEmpty() && !rawArgs.first().startsWith(QLatin1Char('-'))) {
+        return CliCommands::runSubcommand(rawArgs, paths);
+    }
+
+    // Intercept top-level --help / -h and --version / -v (with optional --json)
+    // so the full subcommand summary is always printed cleanly.
+    if (rawArgs.contains(QStringLiteral("-h")) || rawArgs.contains(QStringLiteral("--help"))) {
+        CliOutput::printHelp();
+        return 0;
+    }
+    if (rawArgs.contains(QStringLiteral("-v")) || rawArgs.contains(QStringLiteral("--version"))) {
+        CliOutput::printVersion(rawArgs.contains(QStringLiteral("--json")));
+        return 0;
+    }
+
     QCommandLineParser parser;
     parser.setApplicationDescription(
         QStringLiteral("khat: minimal native Gmail notifications for GNOME"));
-    parser.addHelpOption();
-    parser.addVersionOption();
+    parser.setSingleDashWordOptionMode(QCommandLineParser::ParseAsLongOptions);
 
     QCommandLineOption settingsOption(
         {QStringLiteral("s"), QStringLiteral("settings")},
@@ -138,7 +51,7 @@ int main(int argc, char *argv[])
         QStringLiteral("Close Settings and keep checking mail in the background."));
     QCommandLineOption backgroundOption(
         {QStringLiteral("b"), QStringLiteral("background")},
-        QStringLiteral("Run the background mail checker (detached unless --foreground is given)."));
+        QStringLiteral("Run the background mail checker."));
     QCommandLineOption checkNowOption(
         {QStringLiteral("c"), QStringLiteral("check-now")},
         QStringLiteral("Check enabled accounts for new mail immediately."));
@@ -148,84 +61,103 @@ int main(int argc, char *argv[])
     QCommandLineOption foregroundOption(
         {QStringLiteral("f"), QStringLiteral("foreground")},
         QStringLiteral("With --background: do not detach from the terminal."));
+    QCommandLineOption jsonOption(
+        QStringLiteral("json"),
+        QStringLiteral("Emit JSON output where supported."));
     parser.addOptions({settingsOption, closeSettingsOption, backgroundOption,
-                       checkNowOption, exitOption, foregroundOption});
-    parser.process(app);
+                       checkNowOption, exitOption, foregroundOption, jsonOption});
+    if (!parser.parse(app.arguments())) {
+        CliOutput::printError(parser.errorText(), rawArgs.contains(QStringLiteral("--json")),
+                              Ipc::ExitCode::Usage);
+        return static_cast<int>(Ipc::ExitCode::Usage);
+    }
 
+    const bool json = parser.isSet(jsonOption);
     const int selectedModes = parser.isSet(settingsOption) + parser.isSet(backgroundOption)
         + parser.isSet(checkNowOption) + parser.isSet(exitOption) + parser.isSet(closeSettingsOption);
     if (selectedModes > 1) {
-        return fail(QStringLiteral("--settings, --close-settings, --background, --check-now, and --exit "
-                                   "are mutually exclusive."),
-                    Ipc::ExitCode::Usage);
+        CliOutput::printError(
+            QStringLiteral("--settings, --close-settings, --background, --check-now, and --exit are mutually exclusive."),
+            json, Ipc::ExitCode::Usage);
+        return static_cast<int>(Ipc::ExitCode::Usage);
     }
     if (parser.isSet(foregroundOption) && !parser.isSet(backgroundOption)) {
-        return fail(QStringLiteral("--foreground only applies to --background."),
-                    Ipc::ExitCode::Usage);
+        CliOutput::printError(QStringLiteral("--foreground only applies to --background."),
+                              json, Ipc::ExitCode::Usage);
+        return static_cast<int>(Ipc::ExitCode::Usage);
     }
 
-    const AppPaths paths = AppPaths::defaults();
-    const QString socketPath = Ipc::instanceSocketPath(paths.runtimeDir);
-    Ipc::IpcClient client(socketPath);
-
     if (parser.isSet(exitOption)) {
-        return stopKhat(paths);
+        return CliCommands::stopDaemonProcesses(paths, false, json);
     }
     if (parser.isSet(closeSettingsOption)) {
         if (!QFileInfo::exists(socketPath)) {
             return 0;
         }
+        Ipc::IpcClient client(socketPath);
         QString error;
-        return client.sendLegacyCommand(QStringLiteral("close-settings"), nullptr, &error)
-            ? 0
-            : fail(error, Ipc::ExitCode::Unavailable);
+        if (!client.sendLegacyCommand(QStringLiteral("close-settings"), nullptr, &error)) {
+            CliOutput::printError(error, json, Ipc::ExitCode::Unavailable);
+            return static_cast<int>(Ipc::ExitCode::Unavailable);
+        }
+        return 0;
     }
 
     const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
     if (parser.isSet(backgroundOption) && parser.isSet(foregroundOption)) {
-        return runForegroundDaemon(daemonExe);
+        return CliCommands::runForegroundDaemon(daemonExe);
     }
 
     if (selectedModes == 0 && KHAT_HAS_GUI == 0) {
         const bool running = Ipc::IpcClient::isDaemonReachable(socketPath, 250);
-        QTextStream out(stdout);
-        out << "khat " << QStringLiteral(KHAT_VERSION) << " (CLI-only)\n"
-            << "Daemon: " << (running ? "running" : "stopped") << '\n'
-            << "Run 'khat --help' for available options.\n";
+        if (json) {
+            CliCommands::runSubcommand({QStringLiteral("status"), QStringLiteral("--json")}, paths);
+            return 0;
+        }
+        CliOutput::printShortStatus(QStringLiteral(KHAT_VERSION), running, false);
         return 0;
     }
 
     if (parser.isSet(settingsOption) && KHAT_HAS_GUI == 0) {
-        return fail(QStringLiteral("GUI frontend (khat-settings) is not installed. "
-                                   "Re-run install.sh --both (or --gui) to install it."),
-                    Ipc::ExitCode::NotInstalled);
+        CliOutput::printError(
+            QStringLiteral("GUI frontend (khat-settings) is not installed. "
+                           "Re-run install.sh --both (or --gui) to install it."),
+            json, Ipc::ExitCode::NotInstalled);
+        return static_cast<int>(Ipc::ExitCode::NotInstalled);
+    }
+
+    if (parser.isSet(checkNowOption)) {
+        QStringList sub{QStringLiteral("check")};
+        if (json) {
+            sub << QStringLiteral("--json");
+        }
+        return CliCommands::runSubcommand(sub, paths);
     }
 
     QString launchMessage;
     const auto outcome = DaemonLauncher::launchDetached(socketPath, daemonExe, nullptr, &launchMessage);
     if (outcome == DaemonLauncher::LaunchOutcome::Failed
         && !Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
-        return fail(launchMessage, Ipc::ExitCode::Unavailable);
+        CliOutput::printError(launchMessage, json, Ipc::ExitCode::Unavailable);
+        return static_cast<int>(Ipc::ExitCode::Unavailable);
     }
     if (parser.isSet(backgroundOption) && outcome == DaemonLauncher::LaunchOutcome::Started) {
-        QTextStream(stdout) << launchMessage << '\n';
+        CliOutput::printMessage(launchMessage, json);
         return 0;
     }
 
-    QString command = QStringLiteral("ping");
-    if (parser.isSet(checkNowOption)) {
-        command = QStringLiteral("check-now");
-    } else if (parser.isSet(settingsOption) || selectedModes == 0) {
-        command = QStringLiteral("show-settings");
-    }
-
+    const QString command = parser.isSet(backgroundOption)
+        ? QStringLiteral("ping")
+        : QStringLiteral("show-settings");
+    Ipc::IpcClient client(socketPath);
     QString response;
     QString error;
     if (!client.sendLegacyCommand(command, &response, &error)) {
-        return fail(error, Ipc::ExitCode::Unavailable);
+        CliOutput::printError(error, json, Ipc::ExitCode::Unavailable);
+        return static_cast<int>(Ipc::ExitCode::Unavailable);
     }
     if (!response.isEmpty()) {
-        QTextStream(stdout) << response << '\n';
+        CliOutput::printMessage(response, json);
     }
     return 0;
 }
