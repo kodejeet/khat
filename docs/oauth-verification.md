@@ -12,11 +12,11 @@ Last reviewed against official Google and App Defense Alliance documentation:
 | Item | Status |
 | --- | --- |
 | Built-in public Desktop OAuth client | Included in `v0.1.3` with an optional local `oauth-client.json` override |
-| Public website and policies | **Live** at `https://kodejeet.github.io/khat/` (served from the `gh-pages` branch); installer at `/install`. The root host `https://kodejeet.github.io/` now redirects to `/khat/`. |
+| Public website and policies | **Live** at `https://kodejeet.github.io/khat/` (served from the `gh-pages` branch); installer at `/khat/install`. The [root site](https://kodejeet.github.io/) mirrors the homepage from [kodejeet.github.io](https://github.com/kodejeet/kodejeet.github.io). |
 | Google Auth Platform Audience | Published to **In production** (External user type); Google now requires verification |
 | Google Auth Platform Branding | Homepage, privacy, terms, and authorized domain `kodejeet.github.io` saved. Re-verification was retried on 2026-12-24 after the 24-hour cooldown; Google still rejected it because the homepage URL is not registered to the owner. |
 | Google Auth Platform Data Access | `https://www.googleapis.com/auth/gmail.readonly` (restricted) and `https://www.googleapis.com/auth/pubsub` (sensitive, optional inbox events) saved |
-| Google Search Console | URL-prefix properties `https://kodejeet.github.io/` and `https://kodejeet.github.io/khat/` verified via HTML meta tag (the root redirect page also carries the meta tag). Search Console shows the account as verified owner of both. DNS / domain property is not verified. |
+| Google Search Console | URL-prefix properties `https://kodejeet.github.io/` and `https://kodejeet.github.io/khat/` verified via HTML meta tag (the root homepage also carries the meta tag). Search Console shows the account as verified owner of both. DNS / domain property is not verified. |
 | Google OAuth verification | **Branding verification still blocked; verification not submitted.** The 2026-12-24 retry still returned `HOMEPAGE_URL_UNDER_VERIFIED_DOMAIN`. |
 | Demo video | **Not recorded** |
 | Google security assessment (CASA) | **Not initiated**; no assessment fee or assessor engaged |
@@ -234,8 +234,8 @@ These are the concrete steps to complete after the blockers below:
       `site/index.html`.
 - [x] Publish the app from Testing to **In production** on the **Audience**
       page. Google now reports that verification is required.
-- [x] Publish the root host `https://kodejeet.github.io/` (redirecting to
-      `/khat/`, with the Search Console verification meta tag) and verify the
+- [x] Publish the root host `https://kodejeet.github.io/` with the Search
+      Console verification meta tag and verify the
       root URL-prefix property in Search Console to address Google's branding
       check finding that the homepage URL was not registered to the owner.
 - [x] After Google's 24-hour propagation window (following root verification

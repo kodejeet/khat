@@ -11,6 +11,7 @@ instead of waiting for the search index to catch up.</p>
 
 <p align="center">
   <a href="https://kodejeet.github.io/khat/">Website</a> ·
+  <a href="https://github.com/kodejeet/kodejeet.github.io">Website repo</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#install">Installation</a> ·
   <a href="#connect-your-gmail-account">Connect your account</a> ·
