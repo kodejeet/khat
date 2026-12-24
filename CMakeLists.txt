@@ -187,10 +187,12 @@ endif()
 if(KHAT_BUILD_GUI)
     add_library(khat_ui STATIC
         src/ui/AccountDelegate.cpp src/ui/AccountDelegate.h
+        src/ui/AccountDialogs.cpp src/ui/AccountDialogs.h
         src/ui/SettingsWindow.cpp src/ui/SettingsWindow.h
         src/ui/SettingsStyle.cpp src/ui/SettingsStyle.h
     )
     target_link_libraries(khat_ui PUBLIC khat_config Qt6::Widgets)
+    target_compile_definitions(khat_ui PRIVATE KHAT_VERSION="${PROJECT_VERSION}")
 
     qt_add_executable(khat-settings src/ui/settings_main.cpp)
     target_compile_definitions(khat-settings PRIVATE

@@ -81,6 +81,7 @@ int main(int argc, char **argv)
     }
 
     std::unique_ptr<SettingsWindow> window;
+    std::unique_ptr<Ipc::IpcClient> notifyClient;
     qint64 shownActivation = 0;
     qint64 attachId = 1;
     qint64 nextId = 2;
@@ -151,8 +152,52 @@ int main(int argc, char **argv)
                              } else if (action == QStringLiteral("quit")) {
                                  closingByDaemon = true;
                                  req.cmd = QStringLiteral("service.quit");
+                                 QTimer::singleShot(300, &app, [&] { app.exit(0); });
                              } else if (action == QStringLiteral("test_notification")) {
-                                 req.cmd = QStringLiteral("notify.test");
+                                 // notify.test is a streaming IPC command; run it on a short-lived
+                                 // connection so it stays off the snapshot push socket.
+                                 notifyClient = std::make_unique<Ipc::IpcClient>(socketPath);
+                                 notifyClient->setMaxLineBytes(Ipc::kMaxCliResponseBytes);
+                                 auto *nc = notifyClient.get();
+                                 QObject::connect(nc, &Ipc::IpcClient::replyReceived, &app,
+                                                  [&](const Ipc::IpcMessage &reply) {
+                                                      if (window) {
+                                                          window->showTestNotificationResult(
+                                                              reply.ok,
+                                                              reply.ok ? (reply.message.isEmpty()
+                                                                              ? QStringLiteral("Test notification sent.")
+                                                                              : reply.message)
+                                                                       : reply.error);
+                                                      }
+                                                      notifyClient.reset();
+                                                  });
+                                 QObject::connect(nc, &Ipc::IpcClient::protocolError, &app,
+                                                  [&](const QString &err) {
+                                                      if (window) {
+                                                          window->showTestNotificationResult(false, err);
+                                                      }
+                                                      notifyClient.reset();
+                                                  });
+                                 QObject::connect(nc, &Ipc::IpcClient::disconnected, &app,
+                                                  [&](bool) {
+                                                      if (notifyClient) {
+                                                          if (window) {
+                                                              window->showTestNotificationResult(
+                                                                  false, QStringLiteral("Daemon disconnected."));
+                                                          }
+                                                          notifyClient.reset();
+                                                      }
+                                                  });
+                                 QString err;
+                                 if (!nc->connectAndSend({Ipc::kProtocolVersion, 1,
+                                                          QStringLiteral("notify.test"), {}},
+                                                         2000, &err)) {
+                                     if (window) {
+                                         window->showTestNotificationResult(false, err);
+                                     }
+                                     notifyClient.reset();
+                                 }
+                                 return;
                              } else {
                                  return;
                              }
@@ -198,6 +243,7 @@ int main(int argc, char **argv)
                              attached = true;
                              shownActivation = msg.data.value(QStringLiteral("activation")).toInteger();
                          } else if (!msg.ok && window) {
+                             window->showCommandError(msg.error);
                              qWarning("khat-settings: command failed: %s", qPrintable(msg.error));
                          }
                      });

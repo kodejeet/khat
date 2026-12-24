@@ -482,6 +482,18 @@ QString styleSheet()
         QMessageBox { background: transparent; }
         QMessageBox QLabel { color: %3; min-width: 280px; }
         QMessageBox QLabel#qt_msgbox_informativelabel { color: %1; }
+        QLineEdit {
+            background: #171614;
+            color: %3;
+            border: 1px solid #35332e;
+            border-radius: 7px;
+            padding: 7px 10px;
+            selection-background-color: #3f3c37;
+            selection-color: %3;
+        }
+        QLineEdit:focus {
+            border-color: #94ad6b;
+        }
     )").arg(QColor(muted).name(), QColor(danger).name(), QColor(text).name());
 }
 
@@ -803,6 +815,29 @@ static void drawSymbol(QPainter &p, Symbol symbol)
         p.drawEllipse(QPointF(12, 12), 8.6, 8.6);
         p.drawLine(QPointF(12, 7.6), QPointF(12, 12.4));
         p.drawPoint(QPointF(12, 16.0));
+        break;
+    case Symbol::Sliders:
+        p.drawLine(QPointF(4, 7), QPointF(13, 7));
+        p.drawLine(QPointF(17, 7), QPointF(20, 7));
+        p.drawEllipse(QPointF(15, 7), 2.0, 2.0);
+        p.drawLine(QPointF(4, 17), QPointF(7, 17));
+        p.drawLine(QPointF(11, 17), QPointF(20, 17));
+        p.drawEllipse(QPointF(9, 17), 2.0, 2.0);
+        break;
+    case Symbol::Edit:
+        p.drawPolyline(QPolygonF{{5.0, 19.0}, {6.2, 14.2}, {15.8, 4.6}, {19.4, 8.2}, {9.8, 17.8}, {5.0, 19.0}});
+        p.drawLine(QPointF(13.8, 6.6), QPointF(17.4, 10.2));
+        break;
+    case Symbol::Pause:
+        p.drawLine(QPointF(9, 6), QPointF(9, 18));
+        p.drawLine(QPointF(15, 6), QPointF(15, 18));
+        break;
+    case Symbol::Play:
+        p.drawPolyline(QPolygonF{{8, 5.5}, {18, 12}, {8, 18.5}, {8, 5.5}});
+        break;
+    case Symbol::Power:
+        p.drawArc(QRectF(4.8, 5.6, 14.4, 14.4), 128 * 16, 284 * 16);
+        p.drawLine(QPointF(12, 3.8), QPointF(12, 11.4));
         break;
     }
 }

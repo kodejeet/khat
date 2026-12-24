@@ -1,5 +1,6 @@
 #include "app/AppController.h"
 #include "auth/AccessTokenProvider.h"
+#include "ui/AccountDialogs.h"
 #include "ui/SettingsWindow.h"
 
 #include <QAction>
@@ -8,6 +9,7 @@
 #include <QJsonArray>
 #include <QKeySequence>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPersistentModelIndex>
 #include <QPushButton>
@@ -32,6 +34,8 @@ private slots:
     void authorizationBusyAndMessages();
     void statusReflectsSchedulerAndConnectivity();
     void closeKeepsMailCheckerRunning();
+    void partialPatchesAndSystemControls();
+    void accountEditDialogValidatesAndBuildsSparsePatch();
 };
 
 static AppControllerOptions options(const QTemporaryDir &dir)
@@ -70,7 +74,7 @@ void TestSettingsWindow::darkNavigationAndControls()
     QSignalSpy commands(&window, &SettingsWindow::commandRequested);
     window.show();
     QVERIFY(QTest::qWaitForWindowActive(&window));
-    QCOMPARE(pages->count(), 3);
+    QCOMPARE(pages->count(), 4);
     QCOMPARE(pages->currentIndex(), 0);
     for (int i = 0; i < pages->count(); ++i) {
         QTest::mouseClick(nav->button(i), Qt::LeftButton);
@@ -91,10 +95,17 @@ void TestSettingsWindow::darkNavigationAndControls()
     QCOMPARE(commands.count(), 0);
     QTest::mouseClick(toggle, Qt::LeftButton);
     QVERIFY(!toggle->isChecked());
+    QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "config_patch");
+    QCOMPARE(commands.last().first().toJsonObject().value("patch").toObject()
+                 .value("notifications").toObject().keys(),
+             QStringList{QStringLiteral("enabled")});
     QTest::keyClick(toggle, Qt::Key_Space);
     QVERIFY(toggle->isChecked());
     QTest::mouseClick(increase, Qt::LeftButton);
     QCOMPARE(interval->value(), kMinPollIntervalMinutes + 1);
+    QCOMPARE(commands.last().first().toJsonObject().value("patch").toObject()
+                 .value("notifications").toObject().keys(),
+             QStringList{QStringLiteral("poll_interval_minutes")});
     QTest::mouseClick(decrease, Qt::LeftButton);
     QCOMPARE(interval->value(), kMinPollIntervalMinutes);
     QCOMPARE(commands.count(), 4);
@@ -479,6 +490,136 @@ void TestSettingsWindow::closeKeepsMailCheckerRunning()
     // Even an old helper cannot shut down the notifier via the settings pipe.
     controller.handleSettingsCommand({{"action", "quit"}});
     QVERIFY(controller.isInitialized());
+}
+
+void TestSettingsWindow::partialPatchesAndSystemControls()
+{
+    SettingsWindow window;
+    AppConfig config = defaultAppConfig();
+    config.accounts = {AccountConfig{"a", "a@example.com", "Alex", true}};
+    config.runInBackground = true;
+    QJsonObject snapshot{
+        {"version", 1},
+        {"config", appConfigToJson(config)},
+        {"connection", "Online"},
+        {"running", true},
+        {"paused", false},
+        {"pendingOperation", false},
+        {"hasCli", true},
+        {"hasGui", true},
+        {"versionName", "0.1.32"},
+        {"autostart", QJsonObject{{"available", true}, {"installed", true}, {"enabled", false}}},
+        {"oauthClient", QJsonObject{{"source", "built-in"}, {"valid", true}}},
+        {"authUrl", "https://accounts.google.com/o/oauth2/auth?test=1"},
+        {"lastNotificationError", "DBus timeout"},
+    };
+    QVERIFY(window.applySnapshot(snapshot));
+    QSignalSpy commands(&window, &SettingsWindow::commandRequested);
+
+    auto *authBanner = window.findChild<QWidget *>("authUrlBanner");
+    auto *cancelBtn = window.findChild<QPushButton *>("cancelAuthButton");
+    auto *deliveryErr = window.findChild<QLabel *>("notificationDeliveryError");
+    auto *bgSwitch = window.findChild<QCheckBox *>("runInBackgroundSwitch");
+    auto *loginSwitch = window.findChild<QCheckBox *>("startAtLoginSwitch");
+    auto *pauseBtn = window.findChild<QPushButton *>("pauseResumeButton");
+    auto *quitBtn = window.findChild<QPushButton *>("quitKhatButton");
+    auto *testBtn = window.findChild<QPushButton *>("testNotificationButton");
+    auto *toggleAcc = window.findChild<QPushButton *>("accountToggleButton");
+    auto *checkAcc = window.findChild<QPushButton *>("accountCheckButton");
+    QVERIFY(authBanner && cancelBtn && deliveryErr && bgSwitch && loginSwitch
+            && pauseBtn && quitBtn && testBtn && toggleAcc && checkAcc);
+
+    QVERIFY(!authBanner->isHidden());
+    QVERIFY(!deliveryErr->isHidden());
+    QVERIFY(bgSwitch->isChecked());
+    QVERIFY(!loginSwitch->isChecked());
+    QVERIFY(loginSwitch->isEnabled());
+
+    // Changing Run in background emits only run_in_background patch.
+    bgSwitch->setChecked(false);
+    QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "config_patch");
+    QCOMPARE(commands.last().first().toJsonObject().value("patch").toObject().keys(),
+             QStringList{QStringLiteral("run_in_background")});
+
+    // Start at login is independent.
+    loginSwitch->setChecked(true);
+    QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "autostart");
+    QCOMPARE(commands.last().first().toJsonObject().value("value").toString(), "enable");
+
+    // Pause / Resume toggles cleanly.
+    pauseBtn->click();
+    QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "pause");
+    snapshot["paused"] = true;
+    QVERIFY(window.applySnapshot(snapshot));
+    QCOMPARE(pauseBtn->text(), QStringLiteral("Resume monitoring"));
+    pauseBtn->click();
+    QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "resume");
+
+    // Test notification, per-account toggle & check.
+    testBtn->click();
+    QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "test_notification");
+    toggleAcc->click();
+    QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "account_update");
+    QCOMPARE(commands.last().first().toJsonObject().value("patch").toObject()
+                 .value("enabled").toBool(), false);
+    checkAcc->click();
+    QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "check");
+    QCOMPARE(commands.last().first().toJsonObject().value("id").toString(), "a");
+
+    // Cancel authorization button appears while busy.
+    snapshot["busy"] = true;
+    snapshot["pendingOperation"] = true;
+    QVERIFY(window.applySnapshot(snapshot));
+    QVERIFY(!cancelBtn->isHidden());
+    cancelBtn->click();
+    QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "cancel");
+
+    // Quit prompts when pendingOperation=true; cancelling suppresses quit.
+    int promptCount = 0;
+    window.setQuitConfirmation([&promptCount] { ++promptCount; return false; });
+    const int beforeQuit = commands.count();
+    quitBtn->click();
+    QCOMPARE(promptCount, 1);
+    QCOMPARE(commands.count(), beforeQuit);
+
+    // Quit proceeds immediately when idle (no prompt).
+    snapshot["busy"] = false;
+    snapshot["pendingOperation"] = false;
+    QVERIFY(window.applySnapshot(snapshot));
+    quitBtn->click();
+    QCOMPARE(promptCount, 1);
+    QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "quit");
+}
+
+void TestSettingsWindow::accountEditDialogValidatesAndBuildsSparsePatch()
+{
+    AccountConfig account{"a", "a@example.com", "Alex", true,
+                          "projects/my-khat-proj/topics/inbox-a",
+                          "projects/my-khat-proj/subscriptions/inbox-a-sub"};
+    AccountDialogs::AccountEditDialog dialog(account);
+    auto *name = dialog.findChild<QLineEdit *>("editDisplayName");
+    auto *topic = dialog.findChild<QLineEdit *>("editPubSubTopic");
+    auto *clearBtn = dialog.findChild<QPushButton *>("clearPubSubButton");
+    auto *saveBtn = dialog.findChild<QPushButton *>("saveEditButton");
+    auto *err = dialog.findChild<QLabel *>("editAccountError");
+    QVERIFY(name && topic && clearBtn && saveBtn && err);
+
+    // Invalid topic keeps dialog open and shows error.
+    topic->setText(QStringLiteral("bad-topic"));
+    saveBtn->click();
+    QVERIFY(!err->isHidden());
+    QCOMPARE(dialog.result(), QDialog::Rejected);
+
+    // Clearing Pub/Sub and renaming yields a sparse patch with null clears.
+    clearBtn->click();
+    name->setText(QStringLiteral("Work Mail"));
+    saveBtn->click();
+    QCOMPARE(dialog.result(), QDialog::Accepted);
+    const QJsonObject patch = dialog.changedPatch();
+    QCOMPARE(patch.value("display_name").toString(), QStringLiteral("Work Mail"));
+    QVERIFY(patch.value("pubsub_topic").isNull());
+    QVERIFY(patch.value("pubsub_subscription").isNull());
+    QVERIFY(!patch.contains("enabled"));
 }
 
 QTEST_MAIN(TestSettingsWindow)
