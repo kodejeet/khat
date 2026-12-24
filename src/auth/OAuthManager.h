@@ -188,6 +188,8 @@ private:
     QSet<QString> m_refreshingAccounts;
     QSet<QString> m_saving;
     QSet<QString> m_removeAfterSave;
+    QHash<QString, OAuthToken> m_cancelledNewSaveTokens;
+    QSet<QString> m_cancelledExistingSaves;
     QHash<QString, QTimer *> m_refreshTimers;
     QHash<QString, int> m_refreshRetryDelayMs;
 

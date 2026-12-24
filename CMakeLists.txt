@@ -13,10 +13,12 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Network Sql Widgets DBus)
 
 qt_standard_project_setup()
 
-# The settings helper only needs the JSON model, never the mail engine.
+# The settings helper and CLI only need the JSON model and paths, never the mail engine.
 add_library(khat_config STATIC
     src/config/AppConfig.cpp
     src/config/AppConfig.h
+    src/config/AppPaths.cpp
+    src/config/AppPaths.h
     src/config/ConfigStore.cpp
     src/config/ConfigStore.h
     src/config/JsonFile.cpp
@@ -24,6 +26,22 @@ add_library(khat_config STATIC
 )
 target_include_directories(khat_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(khat_config PUBLIC Qt6::Core)
+
+# Shared Qt IPC client, daemon launcher, systemd helper, and /proc matching.
+add_library(khat_ipc STATIC
+    src/ipc/DaemonLauncher.cpp
+    src/ipc/DaemonLauncher.h
+    src/ipc/IpcClient.cpp
+    src/ipc/IpcClient.h
+    src/ipc/IpcProtocol.cpp
+    src/ipc/IpcProtocol.h
+    src/ipc/ProcessMatch.cpp
+    src/ipc/ProcessMatch.h
+    src/ipc/ServiceControl.cpp
+    src/ipc/ServiceControl.h
+)
+target_include_directories(khat_ipc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(khat_ipc PUBLIC khat_config Qt6::Core Qt6::Network)
 
 add_library(khat_core STATIC
     src/app/AppController.cpp
@@ -50,8 +68,6 @@ add_library(khat_core STATIC
     src/auth/SecretServiceTokenStore.h
     src/auth/SecretServiceTypes.cpp
     src/auth/SecretServiceTypes.h
-    src/config/AppPaths.cpp
-    src/config/AppPaths.h
     src/config/OAuthClientConfig.cpp
     src/config/OAuthClientConfig.h
     src/config/OAuthClientStore.cpp
@@ -93,6 +109,7 @@ target_include_directories(khat_core PUBLIC
 
 target_link_libraries(khat_core PUBLIC
     khat_config
+    khat_ipc
     Qt6::Core
     Qt6::DBus
     Qt6::Network
@@ -147,7 +164,7 @@ if(KHAT_OPTIMIZE_RELEASE)
     if(NOT KHAT_HAS_IPO)
         message(STATUS "Release LTO unavailable: ${KHAT_IPO_ERROR}")
     endif()
-    foreach(target IN ITEMS khat_config khat_core khat_ui khat khat-settings)
+    foreach(target IN ITEMS khat_config khat_ipc khat_core khat_ui khat khat-settings)
         if(KHAT_HAS_IPO)
             set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
         endif()

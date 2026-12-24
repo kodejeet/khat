@@ -363,9 +363,20 @@ void OAuthManager::startAuthorization(const QString &reauthorizeAccountId)
 
 void OAuthManager::cancelAuthorization()
 {
-    if (m_flow) {
-        failAuthorization(QStringLiteral("Google authorization was cancelled."));
+    if (!m_flow) {
+        return;
     }
+    if (m_flow->phase == FlowPhase::SavingToken && !m_flow->accountId.isEmpty()
+        && m_saving.contains(m_flow->accountId)) {
+        if (m_flow->newAccount) {
+            // Remember the in-flight token so a late Secret Service save is
+            // revoked and deleted instead of leaving an orphan credential.
+            m_cancelledNewSaveTokens.insert(m_flow->accountId, m_flow->token);
+        } else {
+            m_cancelledExistingSaves.insert(m_flow->accountId);
+        }
+    }
+    failAuthorization(QStringLiteral("Google authorization was cancelled."));
 }
 
 void OAuthManager::handleLoopbackCallback(const QString &code, const QString &state)
@@ -663,7 +674,26 @@ void OAuthManager::handleTokenSaved(const QString &accountId, const QString &err
 {
     m_saving.remove(accountId);
     if (m_removeAfterSave.remove(accountId)) {
+        m_cancelledNewSaveTokens.remove(accountId);
+        m_cancelledExistingSaves.remove(accountId);
         m_store->remove(accountId);
+        return;
+    }
+    if (m_cancelledNewSaveTokens.contains(accountId)) {
+        const OAuthToken orphan = m_cancelledNewSaveTokens.take(accountId);
+        if (error.isEmpty()) {
+            // The save landed after cancel: revoke remotely and delete locally.
+            startCachedTokenRemoval(accountId, orphan);
+        }
+        return;
+    }
+    if (m_cancelledExistingSaves.remove(accountId)) {
+        if (error.isEmpty()) {
+            emit tokenStorageError(
+                accountId,
+                QStringLiteral("A cancelled reauthorization finished saving to the keyring. "
+                               "Reauthorize again if the account stops syncing."));
+        }
         return;
     }
     const bool authorizationSave = m_flow && m_flow->phase == FlowPhase::SavingToken

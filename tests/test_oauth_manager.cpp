@@ -150,6 +150,7 @@ private slots:
     void removalRevokesAndDeletesToken();
     void removalIgnoresInFlightRefresh();
     void callbackStateMismatchDoesNotExchangeCode();
+    void cancelDuringNewAccountSaveRevokesAndDeletesOrphan();
 };
 
 void TestOAuthManager::accountIdIsStableAndSafe()
@@ -762,6 +763,75 @@ void TestOAuthManager::callbackStateMismatchDoesNotExchangeCode()
     QVERIFY(failed.first().at(0).toString().contains(QStringLiteral("state")));
     QCOMPARE(server.requests.size(), 0);
     QVERIFY(!manager.isAuthorizing());
+}
+
+void TestOAuthManager::cancelDuringNewAccountSaveRevokesAndDeletesOrphan()
+{
+    class DelayedSaveStore final : public FakeOAuthTokenStore
+    {
+    public:
+        std::function<void()> triggerSaveComplete;
+        void save(const QString &accountId, const OAuthToken &token) override
+        {
+            ++saveCalls;
+            triggerSaveComplete = [this, accountId, token] {
+                tokens.insert(accountId, token);
+                emit saved(accountId, QString());
+            };
+        }
+    };
+
+    FakeGmailServer server;
+    QVERIFY(server.start());
+    bool sawRevoke = false;
+    server.bodyHandler = [&](const QUrl &url, const QByteArray &, const QByteArray &body) {
+        if (url.path() == QStringLiteral("/token")) {
+            return FakeGmailServer::Response{
+                200, tokenResponse(QByteArrayLiteral("access-orphan"),
+                                   QByteArrayLiteral("refresh-orphan"))};
+        }
+        if (url.path() == QStringLiteral("/gmail/v1/users/me/profile")) {
+            return FakeGmailServer::Response{
+                200, QByteArrayLiteral("{\"emailAddress\":\"orphan@example.com\"}")};
+        }
+        if (url.path() == QStringLiteral("/revoke")) {
+            sawRevoke = formBody(body).queryItemValue(QStringLiteral("token"))
+                == QStringLiteral("refresh-orphan");
+            return FakeGmailServer::Response{200, QByteArrayLiteral("{}")};
+        }
+        return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
+    };
+
+    FixtureNetwork network(server);
+    auto storeOwner = std::make_unique<DelayedSaveStore>();
+    auto *store = storeOwner.get();
+    OAuthManager manager(std::move(storeOwner), &network);
+    QVERIFY(manager.setOAuthClientConfig(testClientConfig(server.apiBaseUrl().resolved(
+        QUrl(QStringLiteral("/"))))));
+    manager.setGmailApiBaseUrl(server.apiBaseUrl());
+    manager.setBrowserOpener([&](const QUrl &url) {
+        scheduleCallback(&network, url, QStringLiteral("orphan-code"));
+        return true;
+    });
+
+    QSignalSpy failed(&manager, &OAuthManager::authorizationFailed);
+    QSignalSpy finished(&manager, &OAuthManager::authorizationFinished);
+    QSignalSpy removed(&manager, &OAuthManager::tokenRemoved);
+    QVERIFY(manager.beginAddAccount());
+    QTRY_VERIFY_WITH_TIMEOUT(store->saveCalls == 1 && static_cast<bool>(store->triggerSaveComplete), 5000);
+
+    // Cancel while Secret Service save is still in flight.
+    manager.cancelAuthorization();
+    QVERIFY(!manager.isAuthorizing());
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(finished.count(), 0);
+
+    // Now the async save lands — orphan token must be revoked AND removed.
+    store->triggerSaveComplete();
+    QTRY_COMPARE_WITH_TIMEOUT(removed.count(), 1, 5000);
+    QVERIFY(sawRevoke);
+    QCOMPARE(finished.count(), 0);
+    QVERIFY(store->tokens.isEmpty());
 }
 
 QTEST_GUILESS_MAIN(TestOAuthManager)

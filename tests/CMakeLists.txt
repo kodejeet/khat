@@ -67,3 +67,6 @@ add_dependencies(test-settings-process khat-settings)
 set_target_properties(test-settings-process PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 add_khat_test(test-gmail-push test_gmail_push.cpp)
+add_khat_test(test-ipc test_ipc.cpp)
+add_khat_test(test-daemon-launcher test_daemon_launcher.cpp)
+add_khat_test(test-service-control test_service_control.cpp)
