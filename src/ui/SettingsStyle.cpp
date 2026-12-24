@@ -22,55 +22,72 @@ QPalette darkPalette()
     colors.setColor(QPalette::LinkVisited, accent);
     colors.setColor(QPalette::PlaceholderText, muted);
     for (auto role : {QPalette::ButtonText, QPalette::Text, QPalette::WindowText})
-        colors.setColor(QPalette::Disabled, role, QColor(0x85898f));
+        colors.setColor(QPalette::Disabled, role, QColor(0x918d85));
     return colors;
 }
 
 QString styleSheet()
 {
     return QStringLiteral(R"(
-        #sidebar { background: #191a1d; border-right: 1px solid #2b2d31; }
-        #group { background: #1d1f22; border: 1px solid #303237; border-radius: 14px; }
-        #divider { background: #323438; }
-        QLabel[secondary="true"] { color: #a6aab1; }
-        #settingsError { color: #ff9292; }
+        #sidebar { background: #1e1d1b; border-right: 1px solid #32302c; }
+        #group {
+            background: %1; border: 1px solid %2; border-radius: 14px;
+            border-top-color: #48453f; border-bottom-color: #100f0e;
+        }
+        #divider { background: %2; }
+        QLabel[secondary="true"] { color: %3; }
+        #settingsError { color: %4; }
         QTreeWidget, QScrollArea { border: none; background: transparent; }
         QScrollBar:vertical { background: transparent; width: 8px; }
-        QScrollBar::handle:vertical { background: #4d5057; border-radius: 4px; min-height: 30px; }
-        QScrollBar::handle:vertical:hover { background: #6b7078; }
+        QScrollBar::handle:vertical { background: #54514b; border-radius: 4px; min-height: 30px; }
+        QScrollBar::handle:vertical:hover { background: #726e65; }
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
         QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
 
         QMessageBox QLabel { min-width: 280px; }
         QPushButton {
             outline: none;
-            background: #242629; color: #e8e9eb; border: 1px solid #383b40;
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #302f2b, stop:1 #292825);
+            color: #edeae3; border: 1px solid #43413c;
+            border-top-color: #55524b; border-bottom-color: #0f0e0d;
             border-radius: 9px; padding: 8px 14px; font-weight: 600;
         }
-        QPushButton:hover { background: #303338; }
-        QPushButton:pressed { background: #1c1e21; }
-        QPushButton[primary="true"] { color: #152006; background: #b1e858; border-color: #b1e858; }
-        QPushButton[primary="true"]:hover { background: #c3f477; border-color: #c3f477; }
-        QPushButton[primary="true"]:pressed { background: #98cf40; }
-        QPushButton[destructive="true"] { color: #ff9292; background: transparent; border-color: transparent; }
-        QPushButton[destructive="true"]:hover { background: #352327; }
-        QPushButton:disabled { color: #92959c; background: #212326; border-color: #2e3034; }
+        QPushButton:hover { background: #383630; }
+        QPushButton:pressed { background: #211f1d; border-top-color: #100f0e; border-bottom-color: #46433d; }
+        QPushButton[primary="true"] {
+            color: #1e2514; border-color: #a3b973;
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 %5, stop:1 #abc477);
+            border-top-color: #cee1a5; border-bottom-color: #7d905b;
+        }
+        QPushButton[primary="true"]:hover { background: #bfd78e; }
+        QPushButton[primary="true"]:pressed {
+            background: #a3ba73; border-top-color: #7d905b; border-bottom-color: #bad289;
+        }
+        QPushButton[destructive="true"] { color: %4; background: transparent; border-color: transparent; }
+        QPushButton[destructive="true"]:hover { background: #392725; }
+        QPushButton:disabled { color: #a09b91; background: #272522; border-color: #36332f; }
         QPushButton[nav="true"] {
-            background: transparent; border: 1px solid transparent; color: #b6bac1;
+            background: transparent; border: 1px solid transparent; color: #c2beb5;
             text-align: left; padding: 11px 12px; font-weight: 500;
         }
-        QPushButton[nav="true"]:hover { background: #25272b; }
-        QPushButton[nav="true"]:checked { background: #2b3521; color: #b1e858; font-weight: 600; }
-        QPushButton:focus, QSpinBox:focus { border-color: #b1e858; }
-        QPushButton[nav="true"]:checked:focus { border-color: #76974b; }
-        QPushButton[primary="true"]:focus { border: 2px solid white; padding: 7px 13px; }
-        QSpinBox { background: #151618; border: 1px solid #404348; padding: 6px 3px; }
+        QPushButton[nav="true"]:hover { background: #2b2926; }
+        QPushButton[nav="true"]:checked {
+            background: #303528; color: %5; font-weight: 600;
+            border-top-color: #444b36; border-bottom-color: #151611;
+        }
+        QSpinBox {
+            background: #1a1917; border: 1px solid #413f39; padding: 6px 3px;
+            border-top-color: #11100f; border-bottom-color: #504c44;
+        }
+        QPushButton:focus, QSpinBox:focus { border-color: %5; }
+        QPushButton[nav="true"]:checked:focus { border-color: #83925f; }
+        QPushButton[primary="true"]:focus { border: 2px solid #edf2d9; padding: 7px 13px; }
         #decreaseInterval, #increaseInterval { padding: 8px 0; border-radius: 0; }
         #decreaseInterval { border-top-left-radius: 8px; border-bottom-left-radius: 8px; }
         #increaseInterval { border-top-right-radius: 8px; border-bottom-right-radius: 8px; }
-        #decreaseInterval:focus, #increaseInterval:focus { border-color: #b1e858; }
-        QToolTip { color: #f3f4f5; background: #242629; border: 1px solid #404348; padding: 5px; }
-    )");
+        QToolTip { color: #f3f0e9; background: #2b2926; border: 1px solid #46433d; padding: 5px; }
+    )").arg(QColor(panel).name(), QColor(line).name(), QColor(muted).name(),
+            QColor(danger).name(), QColor(accent).name());
 }
 
 // Draw the same small set of line icons on desktops with or without an SVG plugin.
@@ -180,9 +197,15 @@ void Switch::paintEvent(QPaintEvent *)
         painter.drawRoundedRect(QRectF(1, 1, 46, 28), 14, 14);
     }
     painter.setPen(Qt::NoPen);
-    const QColor track(isChecked() ? accent : 0x565a62);
-    painter.setBrush(underMouse() ? track.lighter(112) : track);
-    painter.drawRoundedRect(QRectF(4, 4, 40, 22), 11, 11);
+    const QColor track(isChecked() ? accent : 0x625f58);
+    const QRectF bounds(4, 4, 40, 22);
+    painter.setBrush(QColor(0, 0, 0, 65));
+    painter.drawRoundedRect(bounds.translated(0, 1), 11, 11);
+    QLinearGradient shading(bounds.topLeft(), bounds.bottomLeft());
+    shading.setColorAt(0, track.lighter(underMouse() ? 109 : 103));
+    shading.setColorAt(1, underMouse() ? track : track.darker(105));
+    painter.setBrush(shading);
+    painter.drawRoundedRect(bounds, 11, 11);
     painter.setBrush(QColor(isChecked() ? background : SettingsStyle::text));
     painter.drawEllipse(QPointF(isChecked() ? 33 : 15, 15), 8, 8);
 }

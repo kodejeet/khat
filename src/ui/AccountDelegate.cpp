@@ -22,7 +22,7 @@ void drawAvatar(QPainter &p, const QRect &rect, const QString &name)
     if (parts.size() > 1)
         initials += initial(parts.last());
 
-    constexpr QRgb colors[] = {0xb6df83, 0xc4b1ff, 0x8ecff4, 0xf6bf93};
+    constexpr QRgb colors[] = {accent, 0xc6b6df, 0x9ec4d2, 0xe5bc96};
     const QColor ink(colors[name.front().unicode() % 4]);
     QColor fill = ink;
     fill.setAlpha(38);
@@ -53,8 +53,13 @@ void AccountDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
 
     // Extend the inner corners beyond the clip so both columns share a single outline.
     const QRectF outline = QRectF(row).adjusted(account ? 1 : -14, 1, account ? 14 : -1, -1);
-    painter->setBrush(QColor(selected ? 0x232a20 : hover ? 0x24262a : panel));
-    painter->setPen(QPen(QColor(focus ? accent : selected ? 0x75974b : line), focus ? 2 : 1));
+    const QColor edge(selected ? 0x707d53 : line);
+    QLinearGradient rim(outline.topLeft(), outline.bottomLeft());
+    rim.setColorAt(0, edge.lighter(120));
+    rim.setColorAt(0.3, edge);
+    rim.setColorAt(1, edge.darker(selected ? 135 : 210));
+    painter->setBrush(QColor(selected ? 0x2b2e23 : hover ? 0x2c2a26 : panel));
+    painter->setPen(focus ? QPen(QColor(accent), 2) : QPen(rim, 1));
     painter->drawRoundedRect(outline, 12, 12);
 
     const auto title = index.data(Title).toString();

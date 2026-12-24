@@ -5,13 +5,13 @@
 #include <QPalette>
 
 namespace SettingsStyle {
-inline constexpr QRgb background = 0x121315;
-inline constexpr QRgb panel = 0x1d1f22;
-inline constexpr QRgb line = 0x33363a;
-inline constexpr QRgb text = 0xf3f4f5;
-inline constexpr QRgb muted = 0xa6aab1;
-inline constexpr QRgb accent = 0xb1e858;
-inline constexpr QRgb danger = 0xff9292;
+inline constexpr QRgb background = 0x171615;
+inline constexpr QRgb panel = 0x232220;
+inline constexpr QRgb line = 0x3c3a36;
+inline constexpr QRgb text = 0xf3f0e9;
+inline constexpr QRgb muted = 0xb5b0a7;
+inline constexpr QRgb accent = 0xb6cf82;
+inline constexpr QRgb danger = 0xf09c8d;
 
 QPalette darkPalette();
 QString styleSheet();

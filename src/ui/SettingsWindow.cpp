@@ -17,6 +17,7 @@
 #include <QLabel>
 #include <QLocale>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -209,7 +210,14 @@ void SettingsWindow::buildUi()
     brand->setContentsMargins(12, 0, 0, 0);
     brand->setSpacing(10);
     auto *logo = new QLabel(sidebar);
-    logo->setPixmap(windowIcon().pixmap(QSize(36, 36), devicePixelRatioF()));
+    auto mark = windowIcon().pixmap(QSize(36, 36), devicePixelRatioF());
+    if (!mark.isNull()) {
+        // Mute the sidebar mark without changing the desktop icon.
+        QPainter tint(&mark);
+        tint.setCompositionMode(QPainter::CompositionMode_SourceAtop);
+        tint.fillRect(mark.rect(), QColor(170, 159, 136, 68));
+    }
+    logo->setPixmap(mark);
     brand->addWidget(logo);
     auto *name = new QLabel(QStringLiteral("khat"), sidebar);
     emphasize(name, 1.55);
