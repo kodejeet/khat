@@ -112,7 +112,7 @@ if [ -z "$SOURCE_DIR" ]; then
         fi
         if [ -z "$SOURCE_REF" ]; then
             echo "error: could not determine the latest khat release." >&2
-            echo "Set KHAT_VERSION=v0.1.2 (or another tag/branch) and try again." >&2
+            echo "Set KHAT_VERSION=v0.1.3 (or another tag/branch) and try again." >&2
             exit 1
         fi
     fi

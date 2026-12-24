@@ -33,7 +33,7 @@ instead of waiting for the search index to catch up.</p>
 <p align="center"><sub>khat Settings on GNOME with a demo email address.</sub></p>
 
 <p align="center">
-  <a href="https://github.com/kodejeet/khat/releases"><img src="https://img.shields.io/github/v/release/kodejeet/khat" alt="Release: v0.1.2"></a>
+  <a href="https://github.com/kodejeet/khat/releases"><img src="https://img.shields.io/github/v/release/kodejeet/khat" alt="Release: v0.1.3"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/platform-Linux%20GNOME-blue.svg" alt="Platform: Linux GNOME">
   <img src="https://img.shields.io/badge/Qt-6.5%2B-41CD52.svg" alt="Qt 6.5 or newer">
@@ -125,7 +125,7 @@ Google Desktop OAuth client.
    your browser. khat requests read-only Gmail access with PKCE and stores the
    refresh token in the GNOME Keyring.
 
-While Google's OAuth verification is pending, Google may show its “unverified
+Google has not yet verified khat. You may see its “unverified
 app” warning, and Testing-mode projects can expire authorizations after seven
 days. Reauthorize from **Settings → Accounts → Reauthorize...** if needed. A
 custom Desktop client can still be supplied at

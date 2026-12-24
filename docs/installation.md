@@ -82,14 +82,14 @@ cache refresh, and enabling the systemd user service):
 ```sh
 ./install.sh                       # default prefix: $HOME/.local
 ./install.sh --no-systemd          # skip the systemd user unit
-./install.sh --version=v0.1.2      # build a specific tag or branch from a checkout
+curl -fsSL https://kodejeet.github.io/khat/install | bash -s -- --version=v0.1.3
 curl -fsSL https://kodejeet.github.io/khat/install | bash
 ```
 
 When run through `curl`, the installer downloads the latest published release
 source archive from GitHub, verifies it extracted a khat source tree, builds it
 for the current user, and cleans up its temporary directory. Use
-`KHAT_VERSION=v0.1.2` (or `--version=`) to select a specific tag or branch.
+`KHAT_VERSION=v0.1.3` (or `--version=`) to select a specific tag or branch.
 The site and policies are at <https://kodejeet.github.io/khat/>.
 
 `uninstall.sh` removes the per-user installation again (see step 9).
