@@ -2,6 +2,7 @@
 
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QPointer>
 #include <QTimer>
 
 #include <utility>
@@ -113,7 +114,7 @@ bool IpcClient::sendRequest(const IpcRequest &request, IpcMessage *reply,
 
     connect(&socket, &QLocalSocket::readyRead, &loop, [&] {
         buffer.append(socket.readAll());
-        if (buffer.size() > kMaxCliResponseBytes + 2) {
+        if (buffer.size() > m_maxLineBytes + 2) {
             finish(false, QStringLiteral("The daemon response exceeded the size limit."));
             return;
         }
@@ -339,7 +340,10 @@ bool IpcClient::connectAndSend(const IpcRequest &request, int connectTimeoutMs,
 
     m_expectedClose = false;
     m_buffer.clear();
-    m_socket = new QLocalSocket(this);
+    // Do not parent m_socket to `this`: deleting IpcClient synchronously from a
+    // socket signal must never destroy the emitting QLocalSocket while Qt's
+    // canReadNotification() frame is still on the stack.
+    m_socket = new QLocalSocket(nullptr);
     m_socket->connectToServer(m_socketPath);
     if (!m_socket->waitForConnected(qBound(100, connectTimeoutMs, 10000))) {
         if (error) {
@@ -351,13 +355,20 @@ bool IpcClient::connectAndSend(const IpcRequest &request, int connectTimeoutMs,
 
     connect(m_socket, &QLocalSocket::readyRead, this, &IpcClient::handleReadyRead);
     connect(m_socket, &QLocalSocket::disconnected, this, [this] {
+        const QPointer<IpcClient> self(this);
         const bool expected = m_expectedClose;
         if (m_socket) {
-            m_socket->deleteLater();
+            QLocalSocket *socket = m_socket;
             m_socket = nullptr;
+            socket->disconnect(this);
+            socket->deleteLater();
         }
         m_buffer.clear();
+        m_inCallback = true;
         emit disconnected(expected);
+        if (self) {
+            self->m_inCallback = false;
+        }
     });
 
     return sendMessage(request, error);
@@ -416,10 +427,22 @@ void IpcClient::abort()
 {
     m_expectedClose = true;
     if (m_socket) {
-        m_socket->disconnect(this);
-        m_socket->abort();
-        m_socket->deleteLater();
+        QLocalSocket *socket = m_socket;
         m_socket = nullptr;
+        socket->disconnect(this);
+        if (m_inCallback) {
+            // Defer abort/destruction until Qt's active socket notification
+            // frame unwinds; deleting QLocalSocket synchronously inside a slot
+            // triggered by canReadNotification() crashes inside QtNetwork.
+            socket->setParent(nullptr);
+            QTimer::singleShot(0, socket, [socket] {
+                socket->abort();
+                socket->deleteLater();
+            });
+        } else {
+            socket->abort();
+            delete socket;
+        }
     }
     m_buffer.clear();
 }
@@ -429,6 +452,21 @@ void IpcClient::handleReadyRead()
     if (!m_socket) {
         return;
     }
+    const QPointer<IpcClient> self(this);
+    const bool prevInCallback = m_inCallback;
+    m_inCallback = true;
+    struct CallbackReset
+    {
+        QPointer<IpcClient> self;
+        bool prev;
+        ~CallbackReset()
+        {
+            if (self) {
+                self->m_inCallback = prev;
+            }
+        }
+    } reset{self, prevInCallback};
+
     m_buffer.append(m_socket->readAll());
     if (m_buffer.size() > m_maxLineBytes + 2) {
         const QString err = QStringLiteral("Incoming daemon message exceeded the size limit.");
@@ -437,7 +475,7 @@ void IpcClient::handleReadyRead()
         return;
     }
 
-    while (true) {
+    while (self && m_socket) {
         const int newline = m_buffer.indexOf('\n');
         if (newline < 0) {
             break;
@@ -465,8 +503,8 @@ void IpcClient::handleReadyRead()
         } else {
             emit replyReceived(message);
         }
-        if (!m_socket) {
-            break;
+        if (!self || !m_socket) {
+            return;
         }
     }
 }

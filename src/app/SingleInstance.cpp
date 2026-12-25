@@ -8,6 +8,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
+#include <QPointer>
 #include <QTimer>
 
 #include <cerrno>
@@ -199,6 +200,17 @@ void SingleInstance::handleNewConnection()
         }
         ++m_activeClients;
         auto buffer = std::make_shared<QByteArray>();
+        auto slotReleased = std::make_shared<bool>(false);
+        const QPointer<SingleInstance> safeSelf(this);
+        auto releaseSlot = [safeSelf, slotReleased] {
+            if (*slotReleased) {
+                return;
+            }
+            *slotReleased = true;
+            if (safeSelf && safeSelf->m_activeClients > 0) {
+                --safeSelf->m_activeClients;
+            }
+        };
         auto *idleTimer = new QTimer(socket);
         idleTimer->setSingleShot(true);
         idleTimer->start(Ipc::kClientIdleTimeoutMs);
@@ -207,10 +219,11 @@ void SingleInstance::handleNewConnection()
                 socket->abort();
             }
         });
-        connect(socket, &QLocalSocket::disconnected, this, [this, socket] {
-            if (m_activeClients > 0) {
-                --m_activeClients;
-            }
+        // Context is `socket` (not `this`) so handing a stream socket off via
+        // socket->disconnect(this, ...) preserves slot accounting until close.
+        connect(socket, &QLocalSocket::disconnected, socket, releaseSlot);
+        connect(socket, &QObject::destroyed, socket, releaseSlot);
+        connect(socket, &QLocalSocket::disconnected, this, [socket] {
             socket->deleteLater();
         });
         connect(socket, &QLocalSocket::readyRead, this,
@@ -304,10 +317,8 @@ void SingleInstance::handleJsonLine(QLocalSocket *socket, const QByteArray &line
         const bool isStream = m_streamHandler(socket, request, &streamError);
         if (isStream) {
             socket->disconnect(this, nullptr, nullptr, nullptr);
-            // Keep active-client accounting accurate when the stream closes.
-            if (m_activeClients > 0) {
-                --m_activeClients;
-            }
+            // Active-client slot stays held until the streaming socket closes or
+            // is destroyed (tracked by the socket-context releaseSlot handler).
             return;
         }
         if (!streamError.isEmpty()) {
@@ -343,7 +354,14 @@ void SingleInstance::handleJsonLine(QLocalSocket *socket, const QByteArray &line
     const QByteArray reply = Ipc::encodeIpcReply(
         request.id, ok, code, data, Ipc::sanitizeLineText(message, 1024),
         Ipc::sanitizeLineText(error, 1024));
-    if (reply.size() > Ipc::kMaxCliResponseBytes) {
+    const bool largeReadCmd = request.cmd == QStringLiteral("status.get")
+        || request.cmd == QStringLiteral("account.list")
+        || request.cmd == QStringLiteral("service.status")
+        || request.cmd == QStringLiteral("config.get")
+        || request.cmd == QStringLiteral("oauth.status");
+    const int maxBytes = largeReadCmd ? Ipc::kMaxCliStatusResponseBytes
+                                      : Ipc::kMaxCliResponseBytes;
+    if (reply.size() > maxBytes) {
         socket->write(Ipc::encodeIpcReply(
             request.id, false, static_cast<int>(Ipc::ExitCode::Error), {}, {},
             QStringLiteral("The daemon response exceeded the size limit.")));

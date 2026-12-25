@@ -12,6 +12,7 @@
 #include <QFont>
 #include <QIcon>
 #include <QJsonObject>
+#include <QPointer>
 #include <QStyleHints>
 #include <QTimer>
 
@@ -81,7 +82,7 @@ int main(int argc, char **argv)
     }
 
     std::unique_ptr<SettingsWindow> window;
-    std::unique_ptr<Ipc::IpcClient> notifyClient;
+    QPointer<Ipc::IpcClient> notifyClient;
     qint64 shownActivation = 0;
     qint64 attachId = 1;
     qint64 nextId = 2;
@@ -155,47 +156,56 @@ int main(int argc, char **argv)
                                  QTimer::singleShot(300, &app, [&] { app.exit(0); });
                              } else if (action == QStringLiteral("test_notification")) {
                                  // notify.test is a streaming IPC command; run it on a short-lived
-                                 // connection so it stays off the snapshot push socket.
-                                 notifyClient = std::make_unique<Ipc::IpcClient>(socketPath);
-                                 notifyClient->setMaxLineBytes(Ipc::kMaxCliResponseBytes);
-                                 auto *nc = notifyClient.get();
+                                 // QObject-parented client and destroy it via deleteLater() so we
+                                 // never free the emitter while its signal is still on the stack.
+                                 if (notifyClient) {
+                                     QPointer<Ipc::IpcClient> previous = notifyClient;
+                                     notifyClient.clear();
+                                     previous->disconnect(&app);
+                                     previous->abort();
+                                     previous->deleteLater();
+                                 }
+                                 auto *nc = new Ipc::IpcClient(socketPath, &app);
+                                 nc->setMaxLineBytes(Ipc::kMaxCliResponseBytes);
+                                 notifyClient = nc;
+                                 const QPointer<Ipc::IpcClient> safeNc(nc);
+                                 auto finishNotify = [&, safeNc](bool ok, const QString &text) {
+                                     if (notifyClient != safeNc) {
+                                         return;
+                                     }
+                                     notifyClient.clear();
+                                     if (window) {
+                                         window->showTestNotificationResult(ok, text);
+                                     }
+                                     if (safeNc) {
+                                         safeNc->disconnect(&app);
+                                         safeNc->abort();
+                                         safeNc->deleteLater();
+                                     }
+                                 };
                                  QObject::connect(nc, &Ipc::IpcClient::replyReceived, &app,
-                                                  [&](const Ipc::IpcMessage &reply) {
-                                                      if (window) {
-                                                          window->showTestNotificationResult(
-                                                              reply.ok,
-                                                              reply.ok ? (reply.message.isEmpty()
-                                                                              ? QStringLiteral("Test notification sent.")
-                                                                              : reply.message)
-                                                                       : reply.error);
-                                                      }
-                                                      notifyClient.reset();
+                                                  [finishNotify](const Ipc::IpcMessage &reply) {
+                                                      finishNotify(
+                                                          reply.ok,
+                                                          reply.ok ? (reply.message.isEmpty()
+                                                                          ? QStringLiteral("Test notification sent.")
+                                                                          : reply.message)
+                                                                   : reply.error);
                                                   });
                                  QObject::connect(nc, &Ipc::IpcClient::protocolError, &app,
-                                                  [&](const QString &err) {
-                                                      if (window) {
-                                                          window->showTestNotificationResult(false, err);
-                                                      }
-                                                      notifyClient.reset();
+                                                  [finishNotify](const QString &err) {
+                                                      finishNotify(false, err);
                                                   });
                                  QObject::connect(nc, &Ipc::IpcClient::disconnected, &app,
-                                                  [&](bool) {
-                                                      if (notifyClient) {
-                                                          if (window) {
-                                                              window->showTestNotificationResult(
-                                                                  false, QStringLiteral("Daemon disconnected."));
-                                                          }
-                                                          notifyClient.reset();
-                                                      }
+                                                  [finishNotify](bool) {
+                                                      finishNotify(
+                                                          false, QStringLiteral("Daemon disconnected."));
                                                   });
                                  QString err;
                                  if (!nc->connectAndSend({Ipc::kProtocolVersion, 1,
                                                           QStringLiteral("notify.test"), {}},
                                                          2000, &err)) {
-                                     if (window) {
-                                         window->showTestNotificationResult(false, err);
-                                     }
-                                     notifyClient.reset();
+                                     finishNotify(false, err);
                                  }
                                  return;
                              } else {

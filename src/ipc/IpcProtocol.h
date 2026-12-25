@@ -8,6 +8,7 @@ namespace Ipc {
 inline constexpr int kProtocolVersion = 2;
 inline constexpr int kMaxCliRequestBytes = 16 * 1024;
 inline constexpr int kMaxCliResponseBytes = 64 * 1024;
+inline constexpr int kMaxCliStatusResponseBytes = 512 * 1024;
 inline constexpr int kMaxUiSnapshotBytes = 1024 * 1024;
 inline constexpr int kDefaultTimeoutMs = 5000;
 inline constexpr int kClientIdleTimeoutMs = 5000;

@@ -56,6 +56,7 @@ private:
     QByteArray m_buffer;
     int m_maxLineBytes = kMaxUiSnapshotBytes;
     bool m_expectedClose = false;
+    bool m_inCallback = false;
 };
 
 } // namespace Ipc

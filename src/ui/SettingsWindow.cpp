@@ -33,6 +33,7 @@
 #include <QVBoxLayout>
 #include <QWindow>
 
+#include <algorithm>
 #include <utility>
 
 using SettingsStyle::ActionButton;
@@ -1440,15 +1441,23 @@ void SettingsWindow::populateSystemPage()
         m_startAtLogin->setEnabled(sysAvail && sysInstalled);
     }
     if (m_startAtLoginDesc) {
-        if (!autostart.contains(QStringLiteral("available"))) {
+        const QString autostartErr = autostart.value(QStringLiteral("error")).toString();
+        if (!autostartErr.isEmpty()) {
+            m_startAtLoginDesc->setText(autostartErr);
+            setTextColor(m_startAtLoginDesc, SettingsStyle::danger);
+        } else if (!autostart.contains(QStringLiteral("available"))) {
             m_startAtLoginDesc->setText(QStringLiteral("Enable the khat.service systemd user unit at login."));
+            setTextColor(m_startAtLoginDesc, SettingsStyle::secondaryText);
         } else if (!sysAvail) {
             m_startAtLoginDesc->setText(QStringLiteral("Unavailable (systemctl --user not found)."));
+            setTextColor(m_startAtLoginDesc, SettingsStyle::secondaryText);
         } else if (!sysInstalled) {
             m_startAtLoginDesc->setText(QStringLiteral("Systemd user unit is not installed."));
+            setTextColor(m_startAtLoginDesc, SettingsStyle::secondaryText);
         } else {
             m_startAtLoginDesc->setText(
                 QStringLiteral("Start khatd automatically when you log in. Independent of Run in background."));
+            setTextColor(m_startAtLoginDesc, SettingsStyle::secondaryText);
         }
     }
 
@@ -1681,12 +1690,22 @@ void SettingsWindow::editSelectedAccount()
     if (!acc) {
         return;
     }
-    AccountDialogs::AccountEditDialog dialog(*acc, this);
+    // Copy before opening the modal dialog: concurrent CLI updates may replace
+    // m_remoteConfig.accounts inside applySnapshot() while exec() is nested.
+    const AccountConfig original = *acc;
+    AccountDialogs::AccountEditDialog dialog(original, this);
     if (dialog.exec() == QDialog::Accepted) {
+        const bool stillExists = std::any_of(
+            m_remoteConfig.accounts.cbegin(), m_remoteConfig.accounts.cend(),
+            [&](const AccountConfig &entry) { return entry.id == original.id; });
+        if (!stillExists) {
+            showCommandError(QStringLiteral("This account was removed while editing."));
+            return;
+        }
         const QJsonObject patch = dialog.changedPatch();
         if (!patch.isEmpty()) {
             emit commandRequested({{QStringLiteral("action"), QStringLiteral("account_update")},
-                                   {QStringLiteral("id"), acc->id},
+                                   {QStringLiteral("id"), original.id},
                                    {QStringLiteral("patch"), patch}});
         }
     }
@@ -1722,7 +1741,10 @@ void SettingsWindow::removeSelectedAccount()
     if (!acc) {
         return;
     }
-    const QString labelText = acc->email.isEmpty() ? acc->id : acc->email;
+    // Copy before the modal dialog: concurrent CLI updates may reallocate
+    // m_remoteConfig.accounts while confirmation is open.
+    const QString accountId = acc->id;
+    const QString labelText = acc->email.isEmpty() ? accountId : acc->email;
     const bool confirmed = m_confirmRemoval
         ? m_confirmRemoval(labelText)
         : AccountDialogs::confirmAction(
@@ -1733,5 +1755,12 @@ void SettingsWindow::removeSelectedAccount()
               QStringLiteral("Remove"));
     if (!confirmed)
         return;
-    emit commandRequested({{"action", "remove"}, {"id", acc->id}});
+    const bool stillExists = std::any_of(
+        m_remoteConfig.accounts.cbegin(), m_remoteConfig.accounts.cend(),
+        [&](const AccountConfig &entry) { return entry.id == accountId; });
+    if (!stillExists) {
+        showCommandError(QStringLiteral("This account was already removed."));
+        return;
+    }
+    emit commandRequested({{"action", "remove"}, {"id", accountId}});
 }
