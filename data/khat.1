@@ -69,8 +69,11 @@ seen-message count (when running), and Pub/Sub details. Read-only.
 .B account add [\-\-no\-open] [\-\-no\-wait] [\-\-json]
 Start a PKCE OAuth browser authorization flow to add a Gmail account. Use
 \fB\-\-no\-open\fP to print the authorization URL instead of launching a
-browser, and \fB\-\-no\-wait\fP to return immediately after starting.
-Interrupting with Ctrl+C sends \fBaccount.cancel\fP and exits 130.
+browser (with \fB\-\-json\fP, an \fB{"event":"url","url":"..."}\fP line is
+streamed immediately), and \fB\-\-no\-wait\fP to return immediately after
+starting. If browser launching fails, the loopback listener remains active
+for manual completion. Interrupting with Ctrl+C sends \fBaccount.cancel\fP
+and exits 130.
 .TP
 .B account reauthorize \fIid|email\fP [\-\-no\-open] [\-\-no\-wait] [\-\-json]
 Reauthorize an existing account (for example after revocation or adding
@@ -81,8 +84,11 @@ Cancel an in-progress Google authorization flow.
 .TP
 .B account remove \fIid|email\fP [\-\-yes] [\-\-json]
 Remove an account, revoke/delete its Secret Service token, and delete its
-local sync history. Refuses to run non-interactively without \fB\-\-yes\fP.
-Returns exit code 7 while an authorization flow is active.
+local sync history. Waits for asynchronous revocation, Secret Service
+deletion, and SQLite cleanup to complete; prints a warning (or JSON
+\fBwarning\fP field) if remote revocation fails, and exits non-zero if local
+cleanup fails. Refuses to run non-interactively without \fB\-\-yes\fP.
+Returns exit code 7 while an authorization flow or removal is active.
 .TP
 .B account enable \fIid|email\fP [\-\-json]
 .TQ
@@ -177,6 +183,8 @@ Set \fBrun_in_background\fP.
 .TP
 .B service autostart status|enable|disable [\-\-json]
 Query, enable, or disable \fBkhat.service\fP for login autostart.
+Refuses (exit code 7) to modify an existing \fBkhat.service\fP belonging to
+another installation prefix.
 .TP
 .B service logs [\-n \fIlines\fP] [\-f]
 Display or follow \fBjournalctl \-\-user \-u khat.service\fP.

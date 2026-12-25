@@ -11,6 +11,7 @@
 
 #include <QCoreApplication>
 #include <QDeadlineTimer>
+#include <QDir>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -23,10 +24,14 @@
 #include <QThread>
 #include <QTimer>
 
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
+#include <cstring>
+#include <fcntl.h>
 #include <iostream>
 #include <string>
+#include <sys/file.h>
 #include <unistd.h>
 
 namespace CliCommands {
@@ -44,6 +49,124 @@ int rc(Ipc::ExitCode code)
 {
     return static_cast<int>(code);
 }
+
+QString expectedUnitPathFor(const QString &daemonExe, const QString &selfExe)
+{
+    if (!daemonExe.isEmpty()) {
+        const QString canonical = QFileInfo(daemonExe).canonicalFilePath();
+        const QString exe = canonical.isEmpty() ? daemonExe : canonical;
+        const QString prefix =
+            QDir::cleanPath(QFileInfo(exe).absolutePath() + QStringLiteral("/../.."));
+        return prefix + QStringLiteral("/share/systemd/user/khat.service");
+    }
+    if (!selfExe.isEmpty()) {
+        const QString canonical = QFileInfo(selfExe).canonicalFilePath();
+        const QString exe = canonical.isEmpty() ? selfExe : canonical;
+        const QString prefix =
+            QDir::cleanPath(QFileInfo(exe).absolutePath() + QStringLiteral("/.."));
+        return prefix + QStringLiteral("/share/systemd/user/khat.service");
+    }
+    return QString();
+}
+
+bool isOwnedServiceUnit(const ServiceControl &sc, const ServiceStatus &st,
+                        const QString &daemonExe, const QString &selfExe)
+{
+    if (!st.unitInstalled) {
+        return false;
+    }
+    if (!daemonExe.isEmpty() && sc.unitMatchesExecutable(st, daemonExe)) {
+        return true;
+    }
+    if (!selfExe.isEmpty() && sc.unitMatchesExecutable(st, selfExe)) {
+        return true;
+    }
+    const QString unitPath = expectedUnitPathFor(daemonExe, selfExe);
+    return !unitPath.isEmpty() && sc.unitMatchesPath(st, unitPath);
+}
+
+enum class LockResult
+{
+    Acquired,
+    DaemonStarted,
+    Busy,
+    Error,
+};
+
+// Coordinates offline config.json read-modify-write transactions with other
+// offline CLI processes and with daemon startup via the same flock(LOCK_EX)
+// on the state directory that SingleInstance::acquire() uses.
+class ProfileConfigLock final
+{
+public:
+    ProfileConfigLock() = default;
+    ~ProfileConfigLock() { release(); }
+    ProfileConfigLock(const ProfileConfigLock &) = delete;
+    ProfileConfigLock &operator=(const ProfileConfigLock &) = delete;
+
+    LockResult acquire(const QString &stateDir, const QString &socketPath, QString *error)
+    {
+        if (stateDir.isEmpty()) {
+            if (error) {
+                *error = QStringLiteral("State directory path is empty.");
+            }
+            return LockResult::Error;
+        }
+        if (!QDir().mkpath(stateDir)) {
+            if (error) {
+                *error = QStringLiteral("Cannot create state directory: %1").arg(stateDir);
+            }
+            return LockResult::Error;
+        }
+        m_fd = ::open(QFile::encodeName(stateDir).constData(),
+                      O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (m_fd < 0) {
+            if (error) {
+                *error = QStringLiteral("Cannot open state directory for locking: %1").arg(stateDir);
+            }
+            return LockResult::Error;
+        }
+        const QDeadlineTimer deadline(2000);
+        for (;;) {
+            if (::flock(m_fd, LOCK_EX | LOCK_NB) == 0) {
+                return LockResult::Acquired;
+            }
+            const int savedErr = errno;
+            if (savedErr != EWOULDBLOCK && savedErr != EAGAIN) {
+                if (error) {
+                    *error = QStringLiteral("Cannot lock state directory: %1")
+                                 .arg(QString::fromLocal8Bit(std::strerror(savedErr)));
+                }
+                release();
+                return LockResult::Error;
+            }
+            if (!socketPath.isEmpty() && Ipc::IpcClient::isDaemonReachable(socketPath, 100)) {
+                release();
+                return LockResult::DaemonStarted;
+            }
+            if (deadline.remainingTime() <= 0) {
+                if (error) {
+                    *error = QStringLiteral(
+                        "Configuration is busy (another khat process holds the profile lock).");
+                }
+                release();
+                return LockResult::Busy;
+            }
+            QThread::msleep(25);
+        }
+    }
+
+    void release()
+    {
+        if (m_fd >= 0) {
+            ::close(m_fd);
+            m_fd = -1;
+        }
+    }
+
+private:
+    int m_fd = -1;
+};
 
 QList<pid_t> matchingDaemonPids(const QString &daemonExe, const QString &selfExe)
 {
@@ -199,6 +322,7 @@ int fetchStatus(const AppPaths &paths, const QString &socketPath, bool json,
                 QJsonObject *out, bool *running)
 {
     Ipc::IpcClient client(socketPath);
+    client.setMaxLineBytes(Ipc::kMaxCliStatusResponseBytes);
     if (Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
         Ipc::IpcMessage reply;
         QString err;
@@ -229,7 +353,7 @@ int fetchStatus(const AppPaths &paths, const QString &socketPath, bool json,
 int applyConfigPatch(const AppPaths &paths, const QString &socketPath,
                      const QJsonObject &patch, bool json, const QString &successMessage)
 {
-    if (Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
+    auto sendViaDaemon = [&]() -> int {
         Ipc::IpcClient client(socketPath);
         Ipc::IpcMessage reply;
         QString err;
@@ -247,9 +371,28 @@ int applyConfigPatch(const AppPaths &paths, const QString &socketPath,
         CliOutput::printMessage(successMessage.isEmpty() ? reply.message : successMessage,
                                 json, reply.data);
         return 0;
+    };
+
+    if (Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
+        return sendViaDaemon();
     }
 
-    // Daemon stopped: validate and update config.json directly without leaving a daemon running.
+    // Daemon stopped: serialize offline read-modify-write via the profile lock
+    // so concurrent CLI calls cannot lose updates and daemon startup wins cleanly.
+    ProfileConfigLock lock;
+    QString lockErr;
+    const LockResult locked =
+        lock.acquire(QFileInfo(paths.stateFile).absolutePath(), socketPath, &lockErr);
+    if (locked == LockResult::DaemonStarted) {
+        return sendViaDaemon();
+    }
+    if (locked != LockResult::Acquired) {
+        const auto code = (locked == LockResult::Busy) ? Ipc::ExitCode::Busy
+                                                       : Ipc::ExitCode::ConfigError;
+        CliOutput::printError(lockErr, json, code);
+        return rc(code);
+    }
+
     ConfigStore store(paths.configFile);
     QString err;
     if (!store.load(&err)) {
@@ -288,7 +431,7 @@ int applyAccountPatch(const AppPaths &paths, const QString &socketPath,
                       const QString &selector, const QJsonObject &patch,
                       bool json, const QString &successMessage)
 {
-    if (Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
+    auto sendViaDaemon = [&]() -> int {
         Ipc::IpcClient client(socketPath);
         Ipc::IpcMessage reply;
         QString err;
@@ -304,8 +447,27 @@ int applyAccountPatch(const AppPaths &paths, const QString &socketPath,
             CliOutput::printError(reply.error, json, static_cast<Ipc::ExitCode>(reply.code));
             return reply.code ? reply.code : rc(Ipc::ExitCode::Error);
         }
-        CliOutput::printMessage(successMessage.isEmpty() ? reply.message : successMessage, json);
+        CliOutput::printMessage(successMessage.isEmpty() ? reply.message : successMessage,
+                                json, reply.data);
         return 0;
+    };
+
+    if (Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
+        return sendViaDaemon();
+    }
+
+    ProfileConfigLock lock;
+    QString lockErr;
+    const LockResult locked =
+        lock.acquire(QFileInfo(paths.stateFile).absolutePath(), socketPath, &lockErr);
+    if (locked == LockResult::DaemonStarted) {
+        return sendViaDaemon();
+    }
+    if (locked != LockResult::Acquired) {
+        const auto code = (locked == LockResult::Busy) ? Ipc::ExitCode::Busy
+                                                       : Ipc::ExitCode::ConfigError;
+        CliOutput::printError(lockErr, json, code);
+        return rc(code);
     }
 
     ConfigStore store(paths.configFile);
@@ -517,14 +679,29 @@ int runStreamingOAuth(const QString &socketPath, const QString &cmd,
                      [&](const Ipc::IpcMessage &msg) {
                          if (msg.event == QStringLiteral("url")) {
                              urlSeen = msg.data.value(QStringLiteral("url")).toString();
-                             if (!json && !urlSeen.isEmpty()) {
-                                 QTextStream(stdout)
-                                     << "Authorization URL:\n  " << urlSeen << '\n'
-                                     << Qt::flush;
+                             if (!urlSeen.isEmpty()) {
+                                 if (json) {
+                                     CliOutput::printJson({
+                                         {QStringLiteral("event"), QStringLiteral("url")},
+                                         {QStringLiteral("url"), urlSeen},
+                                     });
+                                     std::fflush(stdout);
+                                 } else {
+                                     QTextStream(stdout)
+                                         << "Authorization URL:\n  " << urlSeen << '\n'
+                                         << Qt::flush;
+                                 }
                              }
-                         } else if (msg.event == QStringLiteral("progress") && !json) {
+                         } else if (msg.event == QStringLiteral("progress")) {
                              const QString text = msg.data.value(QStringLiteral("message")).toString();
-                             if (!text.isEmpty()) {
+                             if (json) {
+                                 if (msg.data.value(QStringLiteral("browserLaunchFailed")).toBool()) {
+                                     QJsonObject evt = msg.data;
+                                     evt.insert(QStringLiteral("event"), QStringLiteral("progress"));
+                                     CliOutput::printJson(evt);
+                                     std::fflush(stdout);
+                                 }
+                             } else if (!text.isEmpty()) {
                                  QTextStream(stderr) << text << '\n' << Qt::flush;
                              }
                          }
@@ -744,21 +921,71 @@ int runAccountCommand(QStringList args, const AppPaths &paths, const QString &so
             return rc(Ipc::ExitCode::Unavailable);
         }
         Ipc::IpcClient client(socketPath);
-        Ipc::IpcMessage reply;
-        QString err;
-        if (!client.sendRequest({Ipc::kProtocolVersion, 1, QStringLiteral("account.remove"),
-                                 {{QStringLiteral("account"), target}}},
-                                &reply, &err)) {
-            CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+        client.setMaxLineBytes(Ipc::kMaxCliResponseBytes);
+        QString connectErr;
+        if (!client.connectAndSend(
+                {Ipc::kProtocolVersion, 1, QStringLiteral("account.remove"),
+                 {{QStringLiteral("account"), target}, {QStringLiteral("wait"), true}}},
+                3000, &connectErr)) {
+            CliOutput::printError(connectErr, json, Ipc::ExitCode::Unavailable);
             return rc(Ipc::ExitCode::Unavailable);
         }
-        if (!reply.ok) {
-            const auto code = reply.code ? static_cast<Ipc::ExitCode>(reply.code) : Ipc::ExitCode::Error;
-            CliOutput::printError(reply.error, json, code);
-            return rc(code);
+        QEventLoop loop;
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        timeout.start(30000);
+        int exitCode = rc(Ipc::ExitCode::Error);
+        bool finished = false;
+        auto finish = [&](int code) {
+            if (!finished) {
+                finished = true;
+                exitCode = code;
+                loop.quit();
+            }
+        };
+        QObject::connect(&timeout, &QTimer::timeout, &loop, [&] {
+            client.abort();
+            CliOutput::printError(
+                QStringLiteral("Timed out waiting for account removal to finish."),
+                json, Ipc::ExitCode::Unavailable);
+            finish(rc(Ipc::ExitCode::Unavailable));
+        });
+        QObject::connect(&client, &Ipc::IpcClient::replyReceived, &loop,
+                         [&](const Ipc::IpcMessage &msg) {
+                             if (msg.ok) {
+                                 const QString warning =
+                                     msg.data.value(QStringLiteral("warning")).toString();
+                                 if (!json && !warning.isEmpty()) {
+                                     QTextStream(stderr)
+                                         << "warning: " << warning << '\n' << Qt::flush;
+                                 }
+                                 CliOutput::printMessage(msg.message, json, msg.data);
+                                 finish(0);
+                             } else {
+                                 const auto c = msg.code
+                                     ? static_cast<Ipc::ExitCode>(msg.code)
+                                     : Ipc::ExitCode::Error;
+                                 CliOutput::printError(msg.error, json, c);
+                                 finish(rc(c));
+                             }
+                         });
+        QObject::connect(&client, &Ipc::IpcClient::protocolError, &loop,
+                         [&](const QString &err) {
+                             CliOutput::printError(err, json, Ipc::ExitCode::Error);
+                             finish(rc(Ipc::ExitCode::Error));
+                         });
+        QObject::connect(&client, &Ipc::IpcClient::disconnected, &loop, [&](bool) {
+            if (!finished) {
+                CliOutput::printError(
+                    QStringLiteral("Daemon disconnected during account removal."),
+                    json, Ipc::ExitCode::Unavailable);
+                finish(rc(Ipc::ExitCode::Unavailable));
+            }
+        });
+        if (!finished) {
+            loop.exec();
         }
-        CliOutput::printMessage(reply.message, json);
-        return 0;
+        return exitCode;
     }
     if (sub == QStringLiteral("enable") || sub == QStringLiteral("disable")) {
         if (args.size() != 1) {
@@ -1133,6 +1360,7 @@ int runOAuthCommand(QStringList args, const AppPaths &paths, const QString &sock
     }
     if (Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
         Ipc::IpcClient client(socketPath);
+        client.setMaxLineBytes(Ipc::kMaxCliStatusResponseBytes);
         Ipc::IpcMessage reply;
         QString err;
         if (!client.sendRequest({Ipc::kProtocolVersion, 1, QStringLiteral("oauth.status"), {}},
@@ -1206,8 +1434,9 @@ int runServiceCommand(QStringList args, const AppPaths &paths, const QString &so
         ServiceControl sc;
         const ServiceStatus st = sc.status();
         const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
+        const QString selfExe = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
         if (st.systemdAvailable && st.unitInstalled && st.enabled
-            && sc.unitMatchesExecutable(st, daemonExe)) {
+            && isOwnedServiceUnit(sc, st, daemonExe, selfExe)) {
             QString err;
             if (sc.start(&err)) {
                 CliOutput::printMessage(QStringLiteral("Started khat.service."), json);
@@ -1226,7 +1455,8 @@ int runServiceCommand(QStringList args, const AppPaths &paths, const QString &so
         ServiceControl sc;
         const ServiceStatus st = sc.status();
         const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
-        if (st.active && sc.unitMatchesExecutable(st, daemonExe)) {
+        const QString selfExe = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
+        if (st.active && isOwnedServiceUnit(sc, st, daemonExe, selfExe)) {
             sc.stop();
         }
         return stopDaemonProcesses(paths, false, json);
@@ -1235,13 +1465,18 @@ int runServiceCommand(QStringList args, const AppPaths &paths, const QString &so
         ServiceControl sc;
         const ServiceStatus st = sc.status();
         const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
+        const QString selfExe = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
         if (st.systemdAvailable && st.unitInstalled && st.active
-            && sc.unitMatchesExecutable(st, daemonExe)) {
+            && isOwnedServiceUnit(sc, st, daemonExe, selfExe)) {
             QString err;
             if (sc.restart(&err)) {
                 CliOutput::printMessage(QStringLiteral("Restarted khat.service."), json);
                 return 0;
             }
+            CliOutput::printError(
+                err.isEmpty() ? QStringLiteral("Failed to restart khat.service.") : err,
+                json, Ipc::ExitCode::Unavailable);
+            return rc(Ipc::ExitCode::Unavailable);
         }
         stopDaemonProcesses(paths, true, false);
         QString err;
@@ -1306,13 +1541,15 @@ int runServiceCommand(QStringList args, const AppPaths &paths, const QString &so
             QString err;
             if (!client.sendRequest({Ipc::kProtocolVersion, 1, QStringLiteral("service.autostart"),
                                      {{QStringLiteral("action"), action}}},
-                                    &reply, &err)) {
+                                    &reply, &err, 12000)) {
                 CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
                 return rc(Ipc::ExitCode::Unavailable);
             }
             if (!reply.ok) {
-                CliOutput::printError(reply.error, json, static_cast<Ipc::ExitCode>(reply.code));
-                return reply.code ? reply.code : rc(Ipc::ExitCode::Unavailable);
+                const auto c = reply.code ? static_cast<Ipc::ExitCode>(reply.code)
+                                          : Ipc::ExitCode::Unavailable;
+                CliOutput::printError(reply.error, json, c);
+                return rc(c);
             }
             if (action == QStringLiteral("status")) {
                 CliOutput::printAutostart(reply.data, json);
@@ -1322,6 +1559,21 @@ int runServiceCommand(QStringList args, const AppPaths &paths, const QString &so
             return 0;
         }
         ServiceControl sc;
+        const ServiceStatus before = sc.status();
+        const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
+        const QString selfExe = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
+        if (action != QStringLiteral("status") && before.unitInstalled
+            && !isOwnedServiceUnit(sc, before, daemonExe, selfExe)) {
+            const QString owner = before.fragmentPath.isEmpty()
+                ? ServiceControl::parseExecStartExecutable(before.execStart)
+                : before.fragmentPath;
+            CliOutput::printError(
+                QStringLiteral(
+                    "Refusing to modify khat.service because it belongs to another installation (%1).")
+                    .arg(owner.isEmpty() ? QStringLiteral("unknown") : owner),
+                json, Ipc::ExitCode::Busy);
+            return rc(Ipc::ExitCode::Busy);
+        }
         QString err;
         bool ok = true;
         if (action == QStringLiteral("enable")) {

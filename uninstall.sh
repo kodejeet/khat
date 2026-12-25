@@ -33,7 +33,7 @@ if [ -z "$PREFIX" ]; then
     echo "uninstall.sh: prefix cannot be empty" >&2
     exit 2
 fi
-PREFIX="$(readlink -m "$PREFIX")"
+PREFIX="$(readlink -m -- "$PREFIX")"
 if [ "$PREFIX" = "/" ]; then
     echo "uninstall.sh: refusing to uninstall from /" >&2
     exit 2
@@ -47,17 +47,144 @@ CLI_BIN="$PREFIX/bin/khat"
 GUI_BIN="$PREFIX/bin/khat-settings"
 UNIT_FILE="$PREFIX/share/systemd/user/khat.service"
 
+unescape_systemd_token() {
+    local raw="$1"
+    local out=""
+    local len="${#raw}"
+    local i=0 ch next hex
+    while [ "$i" -lt "$len" ]; do
+        ch="${raw:$i:1}"
+        if [ "$ch" = "\\" ] && [ $((i + 1)) -lt "$len" ]; then
+            i=$((i + 1))
+            next="${raw:$i:1}"
+            case "$next" in
+                n) out+=$'\n' ;;
+                t) out+=$'\t' ;;
+                r) out+=$'\r' ;;
+                s) out+=" " ;;
+                x)
+                    if [ $((i + 2)) -lt "$len" ]; then
+                        hex="${raw:$((i + 1)):2}"
+                        if printf '%s' "$hex" | grep -Eq '^[0-9A-Fa-f]{2}$'; then
+                            out+="$(printf "\\x$hex")"
+                            i=$((i + 2))
+                        else
+                            out+="\\$next"
+                        fi
+                    else
+                        out+="\\$next"
+                    fi
+                    ;;
+                *) out+="$next" ;;
+            esac
+        elif [ "$ch" = "%" ] && [ $((i + 1)) -lt "$len" ] && [ "${raw:$((i + 1)):1}" = "%" ]; then
+            out+="%"
+            i=$((i + 1))
+        elif [ "$ch" = "$" ] && [ $((i + 1)) -lt "$len" ] && [ "${raw:$((i + 1)):1}" = "$" ]; then
+            out+="$"
+            i=$((i + 1))
+        else
+            out+="$ch"
+        fi
+        i=$((i + 1))
+    done
+    printf '%s' "$out"
+}
+
+parse_exec_start_path() {
+    local val="$1"
+    local raw=""
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    [ -n "$val" ] || return 0
+    if [[ "$val" == "{"* && "$val" == *"path="* ]]; then
+        raw="${val#*path=}"
+        if [[ "$raw" == *" ;"* ]]; then
+            raw="${raw%% ;*}"
+        else
+            raw="${raw%%\}*}"
+        fi
+        raw="${raw#"${raw%%[![:space:]]*}"}"
+        raw="${raw%"${raw##*[![:space:]]}"}"
+        unescape_systemd_token "$raw"
+        return 0
+    fi
+    while [ -n "$val" ]; do
+        case "${val:0:1}" in
+            -|@|!|+|:) val="${val:1}" ;;
+            *) break ;;
+        esac
+    done
+    if [[ "$val" == '"'* ]]; then
+        val="${val:1}"
+        local i=0 len="${#val}" ch
+        while [ "$i" -lt "$len" ]; do
+            ch="${val:$i:1}"
+            if [ "$ch" = "\\" ] && [ $((i + 1)) -lt "$len" ]; then
+                raw+="\\${val:$((i + 1)):1}"
+                i=$((i + 2))
+                continue
+            fi
+            if [ "$ch" = '"' ]; then
+                break
+            fi
+            raw+="$ch"
+            i=$((i + 1))
+        done
+    else
+        raw="${val%%[[:space:]]*}"
+    fi
+    unescape_systemd_token "$raw"
+}
+
+unit_is_owned() {
+    local frag="$1"
+    local exec_start="$2"
+    local unit_file="$3"
+    local daemon_bin="$4"
+    local cli_bin="$5"
+    local canon_unit canon_daemon canon_cli canon_frag exec_path canon_exec
+    canon_unit="$(readlink -m -- "$unit_file")"
+    canon_daemon="$(readlink -m -- "$daemon_bin")"
+    canon_cli="$(readlink -m -- "$cli_bin")"
+    if [ -n "$frag" ]; then
+        canon_frag="$(readlink -m -- "$frag")"
+        if [ "$canon_frag" = "$canon_unit" ]; then
+            return 0
+        fi
+    fi
+    exec_path="$(parse_exec_start_path "$exec_start")"
+    if [ -n "$exec_path" ]; then
+        canon_exec="$(readlink -m -- "$exec_path")"
+        if [ "$canon_exec" = "$canon_daemon" ] || [ "$canon_exec" = "$canon_cli" ]; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
 # ---------------------------------------------------------------------------
 # 1. Stop and disable only the service/processes owned by $PREFIX.
 # ---------------------------------------------------------------------------
 if command -v systemctl >/dev/null 2>&1; then
-    frag="$(systemctl --user show -p FragmentPath --value khat.service 2>/dev/null || true)"
-    exec_start="$(systemctl --user show -p ExecStart --value khat.service 2>/dev/null || true)"
-    if [ "$frag" = "$UNIT_FILE" ] \
-        || printf '%s' "$exec_start" | grep -Fq "$DAEMON_BIN" \
-        || printf '%s' "$exec_start" | grep -Fq "$CLI_BIN"; then
-        if systemctl --user disable --now khat.service >/dev/null 2>&1; then
-            log "Disabled and stopped the khat systemd user service"
+    show_out="$(systemctl --user show -p LoadState -p FragmentPath -p ExecStart khat.service 2>/dev/null || true)"
+    load_state=""
+    frag=""
+    exec_start=""
+    while IFS= read -r line; do
+        case "$line" in
+            LoadState=*) load_state="${line#LoadState=}" ;;
+            FragmentPath=*) frag="${line#FragmentPath=}" ;;
+            ExecStart=*) exec_start="${line#ExecStart=}" ;;
+        esac
+    done <<< "$show_out"
+    if [ "$load_state" = "loaded" ]; then
+        if unit_is_owned "$frag" "$exec_start" "$UNIT_FILE" "$DAEMON_BIN" "$CLI_BIN"; then
+            if systemctl --user disable --now khat.service >/dev/null 2>&1; then
+                log "Disabled and stopped the khat systemd user service"
+            fi
+        else
+            warn "Existing khat.service belongs to another installation (${frag:-$exec_start}); leaving it untouched."
         fi
     fi
 fi

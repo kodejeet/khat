@@ -2,8 +2,8 @@
 Type=Application
 Name=khat
 Comment=Native notifications for new Gmail inbox messages
-Exec=@CMAKE_INSTALL_FULL_BINDIR@/khat --check-now
-TryExec=@CMAKE_INSTALL_FULL_BINDIR@/khat
+Exec=@KHAT_DESKTOP_CLI_EXEC@ --check-now
+TryExec=@KHAT_DESKTOP_CLI_TRYEXEC@
 Icon=khat
 NoDisplay=true
 Terminal=false

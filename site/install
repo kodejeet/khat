@@ -95,7 +95,7 @@ if [ -z "$PREFIX" ]; then
     echo "install.sh: install prefix cannot be empty" >&2
     exit 2
 fi
-PREFIX="$(readlink -m "$PREFIX")"
+PREFIX="$(readlink -m -- "$PREFIX")"
 if [ "$PREFIX" = "/" ]; then
     echo "install.sh: refusing to install into /; use a per-user prefix" >&2
     exit 2
@@ -122,37 +122,175 @@ TMPDIR_INSTALL=""
 STAGE_BASE=""
 BACKUP_DIR=""
 ROLLBACK_ARMED=0
+IN_ROLLBACK=0
+FILES_MODIFIED=0
+STOPPED_PREV_SERVICE=0
 TMP_IN_FLIGHT=""
 OLD_WAS_INSTALLED=0
 PREV_SYSTEMD_OWNED=0
+FOREIGN_SYSTEMD_UNIT=0
 PREV_SYSTEMD_ENABLED=0
 PREV_SYSTEMD_ACTIVE=0
 
+valid_git_ref() {
+    local ref="$1"
+    [ -n "$ref" ] || return 1
+    case "$ref" in
+        *..*|*//*) return 1 ;;
+    esac
+    printf '%s' "$ref" | grep -Eq '^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
+}
+
+unescape_systemd_token() {
+    local raw="$1"
+    local out=""
+    local len="${#raw}"
+    local i=0 ch next hex
+    while [ "$i" -lt "$len" ]; do
+        ch="${raw:$i:1}"
+        if [ "$ch" = "\\" ] && [ $((i + 1)) -lt "$len" ]; then
+            i=$((i + 1))
+            next="${raw:$i:1}"
+            case "$next" in
+                n) out+=$'\n' ;;
+                t) out+=$'\t' ;;
+                r) out+=$'\r' ;;
+                s) out+=" " ;;
+                x)
+                    if [ $((i + 2)) -lt "$len" ]; then
+                        hex="${raw:$((i + 1)):2}"
+                        if printf '%s' "$hex" | grep -Eq '^[0-9A-Fa-f]{2}$'; then
+                            out+="$(printf "\\x$hex")"
+                            i=$((i + 2))
+                        else
+                            out+="\\$next"
+                        fi
+                    else
+                        out+="\\$next"
+                    fi
+                    ;;
+                *) out+="$next" ;;
+            esac
+        elif [ "$ch" = "%" ] && [ $((i + 1)) -lt "$len" ] && [ "${raw:$((i + 1)):1}" = "%" ]; then
+            out+="%"
+            i=$((i + 1))
+        elif [ "$ch" = "$" ] && [ $((i + 1)) -lt "$len" ] && [ "${raw:$((i + 1)):1}" = "$" ]; then
+            out+="$"
+            i=$((i + 1))
+        else
+            out+="$ch"
+        fi
+        i=$((i + 1))
+    done
+    printf '%s' "$out"
+}
+
+parse_exec_start_path() {
+    local val="$1"
+    local raw=""
+    # Trim leading whitespace
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    [ -n "$val" ] || return 0
+    if [[ "$val" == "{"* && "$val" == *"path="* ]]; then
+        raw="${val#*path=}"
+        if [[ "$raw" == *" ;"* ]]; then
+            raw="${raw%% ;*}"
+        else
+            raw="${raw%%\}*}"
+        fi
+        raw="${raw#"${raw%%[![:space:]]*}"}"
+        raw="${raw%"${raw##*[![:space:]]}"}"
+        unescape_systemd_token "$raw"
+        return 0
+    fi
+    while [ -n "$val" ]; do
+        case "${val:0:1}" in
+            -|@|!|+|:) val="${val:1}" ;;
+            *) break ;;
+        esac
+    done
+    if [[ "$val" == '"'* ]]; then
+        val="${val:1}"
+        local i=0 len="${#val}" ch
+        while [ "$i" -lt "$len" ]; do
+            ch="${val:$i:1}"
+            if [ "$ch" = "\\" ] && [ $((i + 1)) -lt "$len" ]; then
+                raw+="\\${val:$((i + 1)):1}"
+                i=$((i + 2))
+                continue
+            fi
+            if [ "$ch" = '"' ]; then
+                break
+            fi
+            raw+="$ch"
+            i=$((i + 1))
+        done
+    else
+        raw="${val%%[[:space:]]*}"
+    fi
+    unescape_systemd_token "$raw"
+}
+
+unit_is_owned() {
+    local frag="$1"
+    local exec_start="$2"
+    local unit_file="$3"
+    local daemon_bin="$4"
+    local cli_bin="$5"
+    local canon_unit canon_daemon canon_cli canon_frag exec_path canon_exec
+    canon_unit="$(readlink -m -- "$unit_file")"
+    canon_daemon="$(readlink -m -- "$daemon_bin")"
+    canon_cli="$(readlink -m -- "$cli_bin")"
+    if [ -n "$frag" ]; then
+        canon_frag="$(readlink -m -- "$frag")"
+        if [ "$canon_frag" = "$canon_unit" ]; then
+            return 0
+        fi
+    fi
+    exec_path="$(parse_exec_start_path "$exec_start")"
+    if [ -n "$exec_path" ]; then
+        canon_exec="$(readlink -m -- "$exec_path")"
+        if [ "$canon_exec" = "$canon_daemon" ] || [ "$canon_exec" = "$canon_cli" ]; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
 restore_backup() {
-    if [ "$ROLLBACK_ARMED" != 1 ]; then
+    if [ "$ROLLBACK_ARMED" != 1 ] || [ "$IN_ROLLBACK" = 1 ]; then
         return
     fi
+    trap '' INT TERM
+    IN_ROLLBACK=1
     ROLLBACK_ARMED=0
     if [ -n "$TMP_IN_FLIGHT" ]; then
-        rm -f "$TMP_IN_FLIGHT" 2>/dev/null || true
+        rm -f -- "$TMP_IN_FLIGHT" 2>/dev/null || true
     fi
-    warn "Installation failed or was interrupted; restoring previous files under $PREFIX"
-    local rel dst bkp
-    for rel in "${MANAGED_FILES[@]}"; do
-        dst="$PREFIX/$rel"
-        bkp="$BACKUP_DIR/$rel"
-        if [ -f "$bkp" ] || [ -L "$bkp" ]; then
-            mkdir -p "$(dirname "$dst")" 2>/dev/null || true
-            cp -a "$bkp" "$dst" 2>/dev/null || true
-        else
-            rm -f "$dst" 2>/dev/null || true
-        fi
-    done
-    rmdir --ignore-fail-on-non-empty "$PREFIX/libexec/khat" "$PREFIX/share/khat-meta" 2>/dev/null || true
-    if [ "$PREV_SYSTEMD_OWNED" = 1 ] && [ "$PREV_SYSTEMD_ACTIVE" = 1 ] \
-        && [ "$ENABLE_SYSTEMD" = 1 ] && command -v systemctl >/dev/null 2>&1; then
+    if [ "$FILES_MODIFIED" = 1 ]; then
+        warn "Installation failed or was interrupted; restoring previous files under $PREFIX"
+        local rel dst bkp
+        for rel in "${MANAGED_FILES[@]}"; do
+            dst="$PREFIX/$rel"
+            bkp="$BACKUP_DIR/$rel"
+            if [ -f "$bkp" ] || [ -L "$bkp" ]; then
+                mkdir -p -- "$(dirname -- "$dst")" 2>/dev/null || true
+                cp -a -- "$bkp" "$dst" 2>/dev/null || true
+            else
+                rm -f -- "$dst" 2>/dev/null || true
+            fi
+        done
+        rmdir --ignore-fail-on-non-empty "$PREFIX/libexec/khat" "$PREFIX/share/khat-meta" 2>/dev/null || true
+    else
+        warn "Installation failed or was interrupted before replacing files."
+    fi
+    if [ "$STOPPED_PREV_SERVICE" = 1 ] && [ "$ENABLE_SYSTEMD" = 1 ] \
+        && command -v systemctl >/dev/null 2>&1; then
         systemctl --user daemon-reload >/dev/null 2>&1 || true
-        systemctl --user start khat.service >/dev/null 2>&1 || true
+        if ! systemctl --user start khat.service >/dev/null 2>&1; then
+            warn "Could not restart previous khat.service during rollback."
+        fi
     fi
 }
 
@@ -162,24 +300,29 @@ cleanup() {
         restore_backup
     fi
     if [ -n "$STAGE_BASE" ]; then
-        rm -rf "$STAGE_BASE" 2>/dev/null || true
+        rm -rf -- "$STAGE_BASE" 2>/dev/null || true
     fi
     if [ -n "$BACKUP_DIR" ]; then
-        rm -rf "$BACKUP_DIR" 2>/dev/null || true
+        rm -rf -- "$BACKUP_DIR" 2>/dev/null || true
     fi
     if [ -n "$TMPDIR_INSTALL" ]; then
-        rm -rf "$TMPDIR_INSTALL" 2>/dev/null || true
+        rm -rf -- "$TMPDIR_INSTALL" 2>/dev/null || true
     fi
     exit "$status"
 }
-on_signal() {
-    if [ "$ROLLBACK_ARMED" = 1 ]; then
-        restore_backup
-    fi
+on_sigint() {
+    trap '' INT TERM
+    restore_backup
     exit 130
 }
+on_sigterm() {
+    trap '' INT TERM
+    restore_backup
+    exit 143
+}
 trap cleanup EXIT
-trap on_signal INT TERM
+trap on_sigint INT
+trap on_sigterm TERM
 
 # ---------------------------------------------------------------------------
 # 1. Determine installation profile (flag -> existing metadata -> menu -> both).
@@ -260,7 +403,7 @@ if [ -z "$SOURCE_DIR" ]; then
                 "$REPO_URL/releases/latest" 2>/dev/null)"; then
             candidate_ref="${effective_url##*/}"
             if [ -n "$candidate_ref" ] && [ "$candidate_ref" != "latest" ] \
-                && printf '%s' "$candidate_ref" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+                && valid_git_ref "$candidate_ref"; then
                 SOURCE_REF="$candidate_ref"
             fi
         fi
@@ -271,7 +414,7 @@ if [ -z "$SOURCE_DIR" ]; then
         fi
     fi
 
-    if ! printf '%s' "$SOURCE_REF" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+    if ! valid_git_ref "$SOURCE_REF"; then
         echo "error: invalid version '$SOURCE_REF'." >&2
         exit 2
     fi
@@ -391,17 +534,29 @@ GUI_BIN="$PREFIX/bin/khat-settings"
 UNIT_FILE="$PREFIX/share/systemd/user/khat.service"
 
 if command -v systemctl >/dev/null 2>&1; then
-    frag="$(systemctl --user show -p FragmentPath --value khat.service 2>/dev/null || true)"
-    exec_start="$(systemctl --user show -p ExecStart --value khat.service 2>/dev/null || true)"
-    if [ "$frag" = "$UNIT_FILE" ] \
-        || printf '%s' "$exec_start" | grep -Fq "$DAEMON_BIN" \
-        || printf '%s' "$exec_start" | grep -Fq "$CLI_BIN"; then
-        PREV_SYSTEMD_OWNED=1
-        if systemctl --user is-enabled khat.service >/dev/null 2>&1; then
-            PREV_SYSTEMD_ENABLED=1
-        fi
-        if systemctl --user is-active khat.service >/dev/null 2>&1; then
-            PREV_SYSTEMD_ACTIVE=1
+    show_out="$(systemctl --user show -p LoadState -p FragmentPath -p ExecStart khat.service 2>/dev/null || true)"
+    load_state=""
+    frag=""
+    exec_start=""
+    while IFS= read -r line; do
+        case "$line" in
+            LoadState=*) load_state="${line#LoadState=}" ;;
+            FragmentPath=*) frag="${line#FragmentPath=}" ;;
+            ExecStart=*) exec_start="${line#ExecStart=}" ;;
+        esac
+    done <<< "$show_out"
+    if [ "$load_state" = "loaded" ]; then
+        if unit_is_owned "$frag" "$exec_start" "$UNIT_FILE" "$DAEMON_BIN" "$CLI_BIN"; then
+            PREV_SYSTEMD_OWNED=1
+            if systemctl --user is-enabled khat.service >/dev/null 2>&1; then
+                PREV_SYSTEMD_ENABLED=1
+            fi
+            if systemctl --user is-active khat.service >/dev/null 2>&1; then
+                PREV_SYSTEMD_ACTIVE=1
+            fi
+        else
+            FOREIGN_SYSTEMD_UNIT=1
+            warn "Existing khat.service belongs to another installation (${frag:-$exec_start}); it will not be modified."
         fi
     fi
 fi
@@ -428,7 +583,12 @@ matching_owned_pids() {
 
 stop_owned_processes() {
     if [ "$PREV_SYSTEMD_OWNED" = 1 ] && [ "$PREV_SYSTEMD_ACTIVE" = 1 ]; then
-        systemctl --user stop khat.service >/dev/null 2>&1 || true
+        # Mark before invoking stop so an INT/TERM arriving mid-stop still
+        # restarts the previous unit during rollback (start is idempotent).
+        STOPPED_PREV_SERVICE=1
+        if ! systemctl --user stop khat.service >/dev/null 2>&1; then
+            warn "Could not stop existing khat.service cleanly; continuing with owned process shutdown."
+        fi
     fi
     local pids=()
     local p
@@ -462,20 +622,21 @@ stop_owned_processes() {
 #    User data ($PREFIX/share/khat/state.db) is NEVER touched.
 # ---------------------------------------------------------------------------
 log "Installing khat ($PROFILE) into $PREFIX"
+ROLLBACK_ARMED=1
 stop_owned_processes
 
-ROLLBACK_ARMED=1
-mkdir -p "$PREFIX"
+FILES_MODIFIED=1
+mkdir -p -- "$PREFIX"
 
 for rel in "${MANAGED_FILES[@]}"; do
     src="$STAGED_PREFIX/$rel"
     dst="$PREFIX/$rel"
     if [ -e "$src" ] || [ -L "$src" ]; then
-        mkdir -p "$(dirname "$dst")"
-        tmp_dst="$(dirname "$dst")/.khat-new.$$.$(basename "$dst")"
+        mkdir -p -- "$(dirname -- "$dst")"
+        tmp_dst="$(dirname -- "$dst")/.khat-new.$$.$(basename -- "$dst")"
         TMP_IN_FLIGHT="$tmp_dst"
-        cp -a "$src" "$tmp_dst"
-        mv -f "$tmp_dst" "$dst"
+        cp -a -- "$src" "$tmp_dst"
+        mv -f -- "$tmp_dst" "$dst"
         TMP_IN_FLIGHT=""
     fi
 done
@@ -483,19 +644,22 @@ done
 if [ "$IS_MODULAR" = 1 ]; then
     case "$PROFILE" in
         cli)
-            rm -f "$PREFIX/bin/khat-settings"
+            rm -f -- "$PREFIX/bin/khat-settings"
             ;;
         gui)
-            rm -f "$PREFIX/bin/khat" "$PREFIX/share/man/man1/khat.1"
+            rm -f -- "$PREFIX/bin/khat" "$PREFIX/share/man/man1/khat.1"
             ;;
     esac
-    mkdir -p "$PREFIX/share/khat-meta"
+    mkdir -p -- "$PREFIX/share/khat-meta"
     tmp_meta="$PREFIX/share/khat-meta/.profile.new.$$"
     printf '%s\n' "$PROFILE" > "$tmp_meta"
-    mv -f "$tmp_meta" "$META_PROFILE_FILE"
+    mv -f -- "$tmp_meta" "$META_PROFILE_FILE"
+else
+    # Downgrading to a pre-modular release: remove modular-only daemon binary
+    # and profile metadata so later upgrades do not mistake this for modular.
+    rm -f -- "$PREFIX/libexec/khat/khatd" "$META_PROFILE_FILE"
+    rmdir --ignore-fail-on-non-empty "$PREFIX/libexec/khat" "$PREFIX/share/khat-meta" 2>/dev/null || true
 fi
-
-ROLLBACK_ARMED=0
 
 # ---------------------------------------------------------------------------
 # 7. Refresh desktop integration (best effort).
@@ -515,10 +679,14 @@ fi
 # ---------------------------------------------------------------------------
 # 8. Configure/restart systemd user service, preserving prior enable state.
 # ---------------------------------------------------------------------------
-if [ "$ENABLE_SYSTEMD" = 1 ] && command -v systemctl >/dev/null 2>&1 \
+if [ "$FOREIGN_SYSTEMD_UNIT" = 1 ]; then
+    ROLLBACK_ARMED=0
+    warn "Skipped systemd user service changes because khat.service belongs to another installation."
+elif [ "$ENABLE_SYSTEMD" = 1 ] && command -v systemctl >/dev/null 2>&1 \
     && [ -f "$UNIT_FILE" ]; then
     if systemctl --user daemon-reload >/dev/null 2>&1; then
         if [ "$OLD_WAS_INSTALLED" = 0 ] && [ "$PREV_SYSTEMD_OWNED" = 0 ]; then
+            ROLLBACK_ARMED=0
             if systemctl --user enable --now khat.service >/dev/null 2>&1; then
                 log "Enabled and started the khat systemd user service"
             else
@@ -529,23 +697,42 @@ if [ "$ENABLE_SYSTEMD" = 1 ] && command -v systemctl >/dev/null 2>&1 \
                 systemctl --user enable khat.service >/dev/null 2>&1 || true
             fi
             if [ "$PREV_SYSTEMD_ACTIVE" = 1 ] || [ "$PREV_SYSTEMD_ENABLED" = 1 ]; then
-                systemctl --user restart khat.service >/dev/null 2>&1 \
-                    || warn "Could not restart khat.service automatically."
-                log "Restarted the khat systemd user service (autostart state preserved)"
+                if systemctl --user restart khat.service >/dev/null 2>&1; then
+                    ROLLBACK_ARMED=0
+                    STOPPED_PREV_SERVICE=0
+                    log "Restarted the khat systemd user service (autostart state preserved)"
+                else
+                    warn "Failed to restart khat.service."
+                    restore_backup
+                    exit 1
+                fi
             else
+                ROLLBACK_ARMED=0
                 log "Preserved disabled login autostart state for khat.service"
             fi
         fi
     else
+        if [ "$STOPPED_PREV_SERVICE" = 1 ]; then
+            warn "Systemd user manager unavailable during restart."
+            restore_backup
+            exit 1
+        fi
+        ROLLBACK_ARMED=0
         warn "Systemd user manager unavailable; start khatd manually with: $DAEMON_BIN"
     fi
+else
+    ROLLBACK_ARMED=0
 fi
 
 # ---------------------------------------------------------------------------
 # 9. Next steps tailored to the selected profile.
 # ---------------------------------------------------------------------------
 echo
-log "khat ($PROFILE) is installed."
+if [ "$IS_MODULAR" = 0 ]; then
+    log "khat (legacy) is installed."
+else
+    log "khat ($PROFILE) is installed."
+fi
 if [ "$HAS_BUILTIN_CLIENT" = 0 ]; then
     cat <<OAUTH_NOTE
 
@@ -555,27 +742,37 @@ Save your Google Cloud Desktop OAuth client JSON to ~/.config/khat/oauth-client.
 OAUTH_NOTE
 fi
 
-case "$PROFILE" in
-    cli)
-        cat <<NEXT
+if [ "$IS_MODULAR" = 0 ]; then
+    cat <<NEXT
+
+Next steps (legacy release):
+  $CLI_BIN --settings    Open Settings and connect your Gmail account
+  $CLI_BIN --check-now   Check enabled accounts immediately
+  $CLI_BIN --exit        Stop the background notifier
+  $CLI_BIN --help        See all legacy flags
+NEXT
+else
+    case "$PROFILE" in
+        cli)
+            cat <<NEXT
 
 Next steps (CLI only):
   $CLI_BIN account add         Connect a Gmail account in your browser
   $CLI_BIN status              Check daemon, sync, and account status
   $CLI_BIN help                See all commands (or: man khat)
 NEXT
-        ;;
-    gui)
-        cat <<NEXT
+            ;;
+        gui)
+            cat <<NEXT
 
 Next steps (GUI only):
   $GUI_BIN                     Open Settings (or launch "khat" from Applications)
   Connect your Gmail account under Accounts -> Add Account...
   Manage background mode, login autostart, pause/resume, and quit under System.
 NEXT
-        ;;
-    both)
-        cat <<NEXT
+            ;;
+        both)
+            cat <<NEXT
 
 Next steps (CLI & GUI):
   $GUI_BIN                     Open Settings (or run: $CLI_BIN --settings)
@@ -583,5 +780,6 @@ Next steps (CLI & GUI):
   $CLI_BIN status              Check daemon, sync, and account status
   $CLI_BIN help                See all commands (or: man khat)
 NEXT
-        ;;
-esac
+            ;;
+    esac
+fi
