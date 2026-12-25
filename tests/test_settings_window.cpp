@@ -36,6 +36,7 @@ private slots:
     void closeKeepsMailCheckerRunning();
     void partialPatchesAndSystemControls();
     void accountEditDialogValidatesAndBuildsSparsePatch();
+    void concurrentSnapshotUpdateDuringModalDialogs();
 };
 
 static AppControllerOptions options(const QTemporaryDir &dir)
@@ -620,6 +621,66 @@ void TestSettingsWindow::accountEditDialogValidatesAndBuildsSparsePatch()
     QVERIFY(patch.value("pubsub_topic").isNull());
     QVERIFY(patch.value("pubsub_subscription").isNull());
     QVERIFY(!patch.contains("enabled"));
+}
+
+void TestSettingsWindow::concurrentSnapshotUpdateDuringModalDialogs()
+{
+    SettingsWindow window;
+    AppConfig config = defaultAppConfig();
+    config.accounts = {AccountConfig{"victim", "victim@example.com", "Victim", true}};
+    QVERIFY(window.applySnapshot({{"version", 1}, {"config", appConfigToJson(config)}}));
+    window.show();
+
+    auto *tree = window.findChild<QTreeWidget *>("accountsTree");
+    auto *editBtn = window.findChild<QPushButton *>("accountEditButton");
+    auto *removeBtn = window.findChild<QPushButton *>("removeAccountButton");
+    auto *errorLabel = window.findChild<QLabel *>("settingsError");
+    QVERIFY(tree && editBtn && removeBtn && errorLabel);
+    tree->setCurrentItem(tree->topLevelItem(0));
+    QSignalSpy commands(&window, &SettingsWindow::commandRequested);
+
+    // 1) While AccountEditDialog::exec() is open, replace m_remoteConfig.accounts
+    //    with 50 new accounts (forcing vector reallocation and removing "victim").
+    QTimer::singleShot(0, &window, [&] {
+        AppConfig replaced = defaultAppConfig();
+        for (int i = 0; i < 50; ++i) {
+            replaced.accounts.append(AccountConfig{
+                QStringLiteral("new-%1").arg(i),
+                QStringLiteral("new%1@example.com").arg(i),
+                QStringLiteral("New %1").arg(i), true});
+        }
+        QVERIFY(window.applySnapshot({{"version", 1}, {"config", appConfigToJson(replaced)}}));
+        auto *dialog = window.findChild<AccountDialogs::AccountEditDialog *>();
+        QVERIFY(dialog != nullptr);
+        auto *name = dialog->findChild<QLineEdit *>("editDisplayName");
+        auto *save = dialog->findChild<QPushButton *>("saveEditButton");
+        QVERIFY(name && save);
+        name->setText(QStringLiteral("Renamed"));
+        save->click();
+    });
+    editBtn->click();
+    QCOMPARE(commands.count(), 0);
+    QVERIFY(!errorLabel->isHidden());
+    QVERIFY(errorLabel->text().contains(QStringLiteral("removed while editing")));
+
+    // 2) Same concurrent removal & reallocation while remove confirmation is open.
+    tree->setCurrentItem(tree->topLevelItem(0));
+    const QString removedId = tree->currentItem()->data(0, Qt::UserRole).toString();
+    window.setRemovalConfirmation([&](const QString &) {
+        AppConfig replaced = defaultAppConfig();
+        for (int i = 0; i < 50; ++i) {
+            replaced.accounts.append(AccountConfig{
+                QStringLiteral("other-%1").arg(i),
+                QStringLiteral("other%1@example.com").arg(i),
+                QStringLiteral("Other %1").arg(i), true});
+        }
+        const bool applied =
+            window.applySnapshot({{"version", 1}, {"config", appConfigToJson(replaced)}});
+        return applied && !removedId.isEmpty();
+    });
+    removeBtn->click();
+    QCOMPARE(commands.count(), 0);
+    QVERIFY(errorLabel->text().contains(QStringLiteral("already removed")));
 }
 
 QTEST_MAIN(TestSettingsWindow)

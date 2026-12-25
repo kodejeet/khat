@@ -19,6 +19,7 @@
 #include <QtTest>
 
 #include <memory>
+#include <utility>
 
 namespace {
 class FakeTokenProvider final : public AccessTokenProvider
@@ -69,6 +70,58 @@ public:
         tokens.remove(accountId);
         QTimer::singleShot(0, this, [this, accountId] { emit removed(accountId, QString()); });
     }
+};
+
+class ControlledRemoveStore final : public OAuthTokenStore
+{
+public:
+    QHash<QString, OAuthToken> tokens;
+    bool failRemove = false;
+    std::function<void()> pendingRemove;
+    void load(const QString &id) override
+    {
+        const bool found = tokens.contains(id);
+        const OAuthToken tok = tokens.value(id);
+        QTimer::singleShot(0, this, [this, id, found, tok] {
+            emit loaded(id, found, tok, QString());
+        });
+    }
+    void save(const QString &id, const OAuthToken &tok) override
+    {
+        tokens.insert(id, tok);
+        QTimer::singleShot(0, this, [this, id] { emit saved(id, QString()); });
+    }
+    void remove(const QString &id) override
+    {
+        pendingRemove = [this, id] {
+            const QString e = failRemove ? QStringLiteral("delete denied") : QString();
+            if (e.isEmpty()) {
+                tokens.remove(id);
+            }
+            emit removed(id, e);
+        };
+    }
+};
+
+class DelayedInitialLoadStore final : public OAuthTokenStore
+{
+public:
+    std::function<void()> release;
+    void load(const QString &id) override
+    {
+        release = [this, id] {
+            OAuthToken tok;
+            tok.accessToken = QStringLiteral("tok-initial");
+            tok.refreshToken = QStringLiteral("ref-initial");
+            tok.expiresAt = QDateTime::currentDateTimeUtc().addSecs(3600);
+            emit loaded(id, true, tok, QString());
+        };
+    }
+    void save(const QString &id, const OAuthToken &) override
+    {
+        emit saved(id, QString());
+    }
+    void remove(const QString &id) override { emit removed(id, QString()); }
 };
 
 AccountConfig makeAccount(const QString &id, const QString &email)
@@ -330,6 +383,226 @@ private slots:
         errors.clear();
         QVERIFY(!AppController::validateFiles(paths, &errors, &client));
         QVERIFY(!errors.isEmpty());
+        controller.shutdown();
+    }
+
+    void configSaveFailureEmitsAuthorizationFailed()
+    {
+        FakeGmailServer server;
+        QVERIFY(server.start());
+        server.bodyHandler = [](const QUrl &url, const QByteArray &, const QByteArray &) {
+            if (url.path() == QStringLiteral("/token")) {
+                return FakeGmailServer::Response{
+                    200,
+                    QByteArrayLiteral(
+                        "{\"access_token\":\"tok\",\"refresh_token\":\"ref\","
+                        "\"token_type\":\"Bearer\",\"expires_in\":3600,"
+                        "\"scope\":\"https://www.googleapis.com/auth/gmail.readonly\"}")};
+            }
+            if (url.path() == QStringLiteral("/gmail/v1/users/me/profile")) {
+                return FakeGmailServer::Response{
+                    200,
+                    QByteArrayLiteral(
+                        "{\"emailAddress\":\"savefail@example.com\",\"historyId\":\"1\"}")};
+            }
+            if (url.path() == QStringLiteral("/revoke")) {
+                return FakeGmailServer::Response{200, QByteArrayLiteral("{}")};
+            }
+            return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
+        };
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppPaths paths = AppPaths::fromConfigDir(dir.path());
+        paths.stateFile = dir.filePath(QStringLiteral("state.db"));
+        writeConfig(paths, defaultAppConfig());
+
+        auto net = std::make_shared<FixtureNetwork>(server);
+        auto store = std::make_unique<FakeOAuthTokenStore>();
+        auto *storePtr = store.get();
+        auto oauth = std::make_shared<OAuthManager>(std::move(store), net.get());
+        OAuthClientConfig clientCfg = builtInOAuthClientConfig();
+        clientCfg.authUri = server.apiBaseUrl().resolved(QUrl(QStringLiteral("/auth")));
+        clientCfg.tokenUri = server.apiBaseUrl().resolved(QUrl(QStringLiteral("/token")));
+        clientCfg.revokeUri = server.apiBaseUrl().resolved(QUrl(QStringLiteral("/revoke")));
+        QString err;
+        QVERIFY2(oauth->setOAuthClientConfig(clientCfg, &err), qPrintable(err));
+        oauth->setBrowserOpener([net](const QUrl &url) {
+            const QUrlQuery q(url);
+            QUrl cb(q.queryItemValue(QStringLiteral("redirect_uri")));
+            QUrlQuery cbq;
+            cbq.addQueryItem(QStringLiteral("code"), QStringLiteral("c1"));
+            cbq.addQueryItem(QStringLiteral("state"), q.queryItemValue(QStringLiteral("state")));
+            cb.setQuery(cbq);
+            QTimer::singleShot(0, net.get(), [net, cb] {
+                auto *r = net->get(QNetworkRequest(cb));
+                QObject::connect(r, &QNetworkReply::finished, r, &QObject::deleteLater);
+            });
+            return true;
+        });
+
+        AppController controller({paths, server.apiBaseUrl(), false, net}, {}, oauth);
+        QVERIFY2(controller.initialize(&err), qPrintable(err));
+
+        // Replace config.json with a non-empty directory so atomic rename fails even as root.
+        QFile::remove(paths.configFile);
+        QVERIFY(QDir().mkpath(paths.configFile + QStringLiteral("/block")));
+
+        QSignalSpy failed(&controller, &AppController::authorizationFailed);
+        QSignalSpy finished(&controller, &AppController::authorizationFinished);
+        int code = 0;
+        QVERIFY2(controller.beginAddAccount(&err, &code, true), qPrintable(err));
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+        QCOMPARE(finished.count(), 0);
+        QVERIFY(failed.first().at(0).toString().contains(QStringLiteral("could not be saved")));
+        QTRY_VERIFY_WITH_TIMEOUT(storePtr->removeCalls >= 1, 3000);
+
+        controller.shutdown();
+        QDir(paths.configFile).removeRecursively();
+    }
+
+    void asyncRemovalTracksCompletionAndShutdownDrain()
+    {
+        FakeGmailServer server;
+        QVERIFY(server.start());
+        server.bodyHandler = [](const QUrl &url, const QByteArray &, const QByteArray &) {
+            if (url.path() == QStringLiteral("/revoke")) {
+                return FakeGmailServer::Response{500, R"({"error":"server_error"})"};
+            }
+            return FakeGmailServer::Response{404, R"({})"};
+        };
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppPaths paths = AppPaths::fromConfigDir(dir.path());
+        paths.stateFile = dir.filePath(QStringLiteral("state.db"));
+        AppConfig config;
+        config.accounts.append(makeAccount(QStringLiteral("a1"), QStringLiteral("a1@example.com")));
+        config.accounts.append(makeAccount(QStringLiteral("a2"), QStringLiteral("a2@example.com")));
+        config.accounts.append(makeAccount(QStringLiteral("a3"), QStringLiteral("a3@example.com")));
+        writeConfig(paths, config);
+
+        auto net = std::make_shared<FixtureNetwork>(server);
+        auto store = std::make_unique<ControlledRemoveStore>();
+        auto *storePtr = store.get();
+        OAuthToken tok;
+        tok.accessToken = QStringLiteral("at");
+        tok.refreshToken = QStringLiteral("rt");
+        tok.expiresAt = QDateTime::currentDateTimeUtc().addSecs(3600);
+        storePtr->tokens.insert(QStringLiteral("a1"), tok);
+        storePtr->tokens.insert(QStringLiteral("a2"), tok);
+        storePtr->tokens.insert(QStringLiteral("a3"), tok);
+
+        auto oauth = std::make_shared<OAuthManager>(std::move(store), net.get());
+        OAuthClientConfig clientCfg = builtInOAuthClientConfig();
+        clientCfg.authUri = server.apiBaseUrl().resolved(QUrl(QStringLiteral("/auth")));
+        clientCfg.tokenUri = server.apiBaseUrl().resolved(QUrl(QStringLiteral("/token")));
+        clientCfg.revokeUri = server.apiBaseUrl().resolved(QUrl(QStringLiteral("/revoke")));
+        QString err;
+        QVERIFY2(oauth->setOAuthClientConfig(clientCfg, &err), qPrintable(err));
+
+        AppController controller({paths, server.apiBaseUrl(), false, net}, {}, oauth);
+        QSignalSpy initDone(oauth.get(), &OAuthManager::initialTokenLoadFinished);
+        QVERIFY2(controller.initialize(&err), qPrintable(err));
+        QTRY_COMPARE_WITH_TIMEOUT(initDone.count(), 1, 3000);
+
+        // 1) Revocation fails (warning), local delete succeeds -> ok=true with warning.
+        bool done1 = false;
+        bool ok1 = false;
+        QString warn1;
+        int code = 0;
+        QVERIFY2(controller.removeAccount(
+                     QStringLiteral("a1"), &err, &code,
+                     [&](bool ok, int, const QString &, const QString &warning, const QString &) {
+                         done1 = true;
+                         ok1 = ok;
+                         warn1 = warning;
+                     }),
+                 qPrintable(err));
+        QVERIFY(controller.hasPendingOperation());
+        QVERIFY(!done1);
+        QTRY_VERIFY_WITH_TIMEOUT(static_cast<bool>(storePtr->pendingRemove), 3000);
+        QVERIFY(!done1);
+        auto complete1 = std::exchange(storePtr->pendingRemove, {});
+        complete1();
+        QTRY_VERIFY_WITH_TIMEOUT(done1, 3000);
+        QVERIFY(ok1);
+        QVERIFY(!warn1.isEmpty());
+        QVERIFY(!controller.hasPendingOperation());
+
+        // 2) Local Secret Service delete fails -> ok=false.
+        storePtr->failRemove = true;
+        bool done2 = false;
+        bool ok2 = true;
+        QString err2;
+        QVERIFY2(controller.removeAccount(
+                     QStringLiteral("a2"), &err, &code,
+                     [&](bool ok, int, const QString &, const QString &, const QString &e) {
+                         done2 = true;
+                         ok2 = ok;
+                         err2 = e;
+                     }),
+                 qPrintable(err));
+        QTRY_VERIFY_WITH_TIMEOUT(static_cast<bool>(storePtr->pendingRemove), 3000);
+        auto complete2 = std::exchange(storePtr->pendingRemove, {});
+        complete2();
+        QTRY_VERIFY_WITH_TIMEOUT(done2, 3000);
+        QVERIFY(!ok2);
+        QVERIFY(err2.contains(QStringLiteral("delete denied")));
+
+        // 3) Shutdown while removal is in flight drains callback with Unavailable.
+        bool done3 = false;
+        int code3 = 0;
+        QVERIFY2(controller.removeAccount(
+                     QStringLiteral("a3"), &err, &code,
+                     [&](bool ok, int c, const QString &, const QString &, const QString &) {
+                         QVERIFY(!ok);
+                         code3 = c;
+                         done3 = true;
+                     }),
+                 qPrintable(err));
+        controller.shutdown();
+        QVERIFY(done3);
+        QCOMPARE(code3, static_cast<int>(Ipc::ExitCode::Unavailable));
+    }
+
+    void checkAccountQueuedDuringInitialTokenLoad()
+    {
+        FakeGmailServer server;
+        QVERIFY(server.start());
+        server.handler = [](const QUrl &url, const QByteArray &) -> FakeGmailServer::Response {
+            if (url.path().endsWith(QLatin1String("/users/me/profile"))) {
+                return {200, R"({"historyId":"1","emailAddress":"q@example.com"})"};
+            }
+            return {200, R"({"messages":[]})"};
+        };
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppPaths paths = AppPaths::fromConfigDir(dir.path());
+        paths.stateFile = dir.filePath(QStringLiteral("state.db"));
+        AppConfig config;
+        config.accounts.append(makeAccount(QStringLiteral("acc-q"), QStringLiteral("q@example.com")));
+        writeConfig(paths, config);
+
+        auto net = std::make_shared<FixtureNetwork>(server);
+        auto store = std::make_unique<DelayedInitialLoadStore>();
+        auto *storePtr = store.get();
+        auto oauth = std::make_shared<OAuthManager>(std::move(store), net.get());
+        AppController controller({paths, server.apiBaseUrl(), false, net}, {}, oauth);
+        QString err;
+        QVERIFY2(controller.initialize(&err), qPrintable(err));
+
+        // While initial keyring load is still pending, checkAccount must queue cleanly (Ok).
+        QString msg;
+        int code = -1;
+        QVERIFY2(controller.checkAccount(QStringLiteral("acc-q"), &msg, &code), qPrintable(msg));
+        QCOMPARE(code, static_cast<int>(Ipc::ExitCode::Ok));
+
+        // Release keyring load -> check runs automatically against FakeGmailServer.
+        QVERIFY(static_cast<bool>(storePtr->release));
+        storePtr->release();
+        QTRY_VERIFY_WITH_TIMEOUT(server.requests.size() >= 1, 3000);
         controller.shutdown();
     }
 };

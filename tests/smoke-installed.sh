@@ -17,7 +17,8 @@ case "$mode" in
 esac
 
 test -x "$daemon_bin"
-grep -Fx "ExecStart=$daemon_bin --foreground" "$service"
+grep -Eq "^ExecStart=\"?.*khatd\"? --foreground$" "$service"
+grep -Fq "$daemon_bin" "$service" || grep -Fq "$(printf '%s' "$daemon_bin" | sed 's/%/%%/g; s/\$/$$/g')" "$service"
 if ldd "$daemon_bin" | grep -E 'libQt6(Gui|Widgets)|not found'; then exit 1; fi
 test -f "$prefix/share/icons/hicolor/48x48/apps/khat.png"
 test -f "$desktop"
@@ -33,12 +34,13 @@ fi
 
 if [ "$mode" = gui ] || [ "$mode" = both ]; then
     test -x "$gui_bin"
-    grep -Fx "Exec=$gui_bin" "$desktop"
+    grep -Eq "^Exec=\"?.*khat-settings\"?$" "$desktop"
     grep -Fx "TryExec=$gui_bin" "$desktop"
     if ldd "$gui_bin" | grep -E 'libQt6Sql|not found'; then exit 1; fi
 else
     test ! -e "$gui_bin"
     grep -Fx "NoDisplay=true" "$desktop"
+    grep -Eq "^Exec=\"?.*khat\"? --check-now$" "$desktop"
     grep -Fx "TryExec=$cli_bin" "$desktop"
 fi
 

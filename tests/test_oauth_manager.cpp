@@ -151,6 +151,8 @@ private slots:
     void removalIgnoresInFlightRefresh();
     void callbackStateMismatchDoesNotExchangeCode();
     void cancelDuringNewAccountSaveRevokesAndDeletesOrphan();
+    void browserLaunchFailureKeepsLoopbackAlive();
+    void removalBlocksReauthAndTracksLocalDeleteFailure();
 };
 
 void TestOAuthManager::accountIdIsStableAndSafe()
@@ -832,6 +834,121 @@ void TestOAuthManager::cancelDuringNewAccountSaveRevokesAndDeletesOrphan()
     QVERIFY(sawRevoke);
     QCOMPARE(finished.count(), 0);
     QVERIFY(store->tokens.isEmpty());
+}
+
+void TestOAuthManager::browserLaunchFailureKeepsLoopbackAlive()
+{
+    FakeGmailServer server;
+    QVERIFY(server.start());
+    server.bodyHandler = [](const QUrl &url, const QByteArray &, const QByteArray &) {
+        if (url.path() == QStringLiteral("/token")) {
+            return FakeGmailServer::Response{
+                200, tokenResponse(QByteArrayLiteral("access-manual"),
+                                   QByteArrayLiteral("refresh-manual"))};
+        }
+        if (url.path() == QStringLiteral("/gmail/v1/users/me/profile")) {
+            return FakeGmailServer::Response{
+                200, QByteArrayLiteral("{\"emailAddress\":\"manual@example.com\"}")};
+        }
+        return FakeGmailServer::Response{404, QByteArrayLiteral("{}")};
+    };
+
+    FixtureNetwork network(server);
+    auto storeOwner = std::make_unique<FakeOAuthTokenStore>();
+    OAuthManager manager(std::move(storeOwner), &network);
+    QVERIFY(manager.setOAuthClientConfig(testClientConfig(server.apiBaseUrl().resolved(
+        QUrl(QStringLiteral("/"))))));
+    manager.setGmailApiBaseUrl(server.apiBaseUrl());
+
+    QUrl seenUrl;
+    int openerCalls = 0;
+    manager.setBrowserOpener([&](const QUrl &url) {
+        ++openerCalls;
+        seenUrl = url;
+        return false; // Simulate missing xdg-open / browser launch failure.
+    });
+
+    QSignalSpy browserFailed(&manager, &OAuthManager::browserLaunchFailed);
+    QSignalSpy finished(&manager, &OAuthManager::authorizationFinished);
+    QSignalSpy failed(&manager, &OAuthManager::authorizationFailed);
+    QVERIFY(manager.beginAddAccount(true));
+    QCOMPARE(openerCalls, 1);
+    QCOMPARE(browserFailed.count(), 1);
+    QCOMPARE(failed.count(), 0);
+    QVERIFY(manager.isAuthorizing());
+
+    // Loopback listener must still accept the manual callback.
+    scheduleCallback(&network, seenUrl, QStringLiteral("manual-code"));
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+    QCOMPARE(finished.first().at(1).toString(), QStringLiteral("manual@example.com"));
+
+    // openBrowser=false must NOT invoke or overwrite the configured browser opener.
+    QSignalSpy urlReady(&manager, &OAuthManager::authorizationUrlReady);
+    QVERIFY(manager.beginAddAccount(false));
+    QCOMPARE(openerCalls, 1);
+    QCOMPARE(urlReady.count(), 1);
+    manager.cancelAuthorization();
+    QVERIFY(manager.beginAddAccount(true));
+    QCOMPARE(openerCalls, 2);
+    manager.cancelAuthorization();
+}
+
+void TestOAuthManager::removalBlocksReauthAndTracksLocalDeleteFailure()
+{
+    class DelayedLoadRemoveStore final : public FakeOAuthTokenStore
+    {
+    public:
+        std::function<void()> completeLoad;
+        std::function<void()> completeRemove;
+        void load(const QString &accountId) override
+        {
+            const bool found = tokens.contains(accountId);
+            const OAuthToken token = tokens.value(accountId);
+            completeLoad = [this, accountId, found, token] {
+                emit loaded(accountId, found, token, QString());
+            };
+        }
+        void remove(const QString &accountId) override
+        {
+            ++removeCalls;
+            completeRemove = [this, accountId] {
+                emit removed(accountId, QStringLiteral("keyring locked"));
+            };
+        }
+    };
+
+    FakeGmailServer server;
+    QVERIFY(server.start());
+    FixtureNetwork network(server);
+    auto storeOwner = std::make_unique<DelayedLoadRemoveStore>();
+    auto *store = storeOwner.get();
+    const QString accountId = QStringLiteral("account-one");
+    OAuthManager manager(std::move(storeOwner), &network);
+    QVERIFY(manager.setOAuthClientConfig(testClientConfig(server.apiBaseUrl().resolved(
+        QUrl(QStringLiteral("/"))))));
+    manager.setGmailApiBaseUrl(server.apiBaseUrl());
+    manager.setAccounts({account(accountId, QStringLiteral("user@example.com"))});
+
+    QSignalSpy removed(&manager, &OAuthManager::tokenRemoved);
+    manager.removeAccountToken(accountId);
+    QVERIFY(manager.isAccountRemovalPending(accountId));
+    QVERIFY(!manager.beginReauthorizeAccount(accountId, false));
+
+    // Duplicate removal request while pending must be ignored.
+    manager.removeAccountToken(accountId);
+    QVERIFY(static_cast<bool>(store->completeLoad));
+    store->completeLoad();
+    QTRY_VERIFY_WITH_TIMEOUT(static_cast<bool>(store->completeRemove), 2000);
+    QVERIFY(manager.isAccountRemovalPending(accountId));
+    QVERIFY(!manager.beginReauthorizeAccount(accountId, false));
+
+    store->completeRemove();
+    QTRY_COMPARE_WITH_TIMEOUT(removed.count(), 1, 2000);
+    QVERIFY(!manager.isAccountRemovalPending(accountId));
+    QCOMPARE(store->removeCalls, 1);
+    QVERIFY(removed.first().at(1).toString().contains(QStringLiteral("keyring locked")));
+    QVERIFY(manager.consumeLocalDeleteFailure(accountId));
+    QVERIFY(!manager.consumeLocalDeleteFailure(accountId));
 }
 
 QTEST_GUILESS_MAIN(TestOAuthManager)

@@ -6,6 +6,9 @@ on:
       - perf/headless-daemon
       - perf/release-build
       - feat/modular-frontends
+  pull_request:
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -35,7 +38,7 @@ jobs:
       - name: Install build and test dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git g++ cmake ninja-build qt6-base-dev libqt6sql6-sqlite dbus-daemon fonts-dejavu-core
+          apt-get install -y --no-install-recommends ca-certificates git g++ cmake ninja-build qt6-base-dev libqt6sql6-sqlite dbus-daemon fonts-dejavu-core desktop-file-utils
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -68,4 +71,53 @@ jobs:
             if ldd stage/bin/khat-settings | grep -E 'libQt6Sql|not found'; then exit 1; fi
           fi
       - name: Smoke-test installed profile (${{ matrix.profile }})
-        run: dbus-run-session -- timeout 45s sh tests/smoke-installed.sh "$PWD/stage" "${{ matrix.profile }}"
+        run: |
+          desktop-file-validate stage/share/applications/khat.desktop
+          dbus-run-session -- timeout 45s sh tests/smoke-installed.sh "$PWD/stage" "${{ matrix.profile }}"
+      - name: Check shell scripts and spaced-prefix escaping
+        if: matrix.profile == 'both'
+        run: |
+          cmp install.sh site/install
+          bash -n install.sh uninstall.sh site/install
+          SPACED="$PWD/khat space 100%"
+          cmake -S . -B build-spaced -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DKHAT_BUILD_CLI=ON -DKHAT_BUILD_GUI=ON -DCMAKE_INSTALL_PREFIX="$SPACED"
+          cmake --build build-spaced --parallel 2
+          cmake --install build-spaced --strip
+          desktop-file-validate "$SPACED/share/applications/khat.desktop"
+          grep -Fq '100%%' "$SPACED/share/systemd/user/khat.service"
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 15
+    env:
+      QT_QPA_PLATFORM: offscreen
+      DEBIAN_FRONTEND: noninteractive
+      ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+    steps:
+      - name: Install build and sanitizer dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git g++ cmake ninja-build qt6-base-dev libqt6sql6-sqlite dbus-daemon fonts-dejavu-core libasan8 libubsan1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build with ASan and UBSan
+        run: |
+          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
+            -DKHAT_OPTIMIZE_RELEASE=OFF \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build-asan --parallel 2
+      - name: Run CTest under ASan and UBSan
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          dbus-run-session -- ctest --test-dir build-asan --timeout 120 --output-on-failure
+      - name: Run LeakSanitizer on leak-clean core tests
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 dbus-run-session -- \
+            ctest --test-dir build-asan -R "^(test-ipc|test-oauth-manager|test-notifications|test-service-control|test-cli)$" \
+            --timeout 120 --output-on-failure

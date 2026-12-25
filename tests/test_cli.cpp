@@ -1,12 +1,19 @@
 #include "config/ConfigStore.h"
 #include "ipc/IpcProtocol.h"
 
+#include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
+
+#include <memory>
+#include <vector>
 
 class TestCli : public QObject
 {
@@ -214,6 +221,269 @@ private slots:
 #else
         QSKIP("GUI is enabled in this build.");
 #endif
+    }
+
+    void concurrentOfflineMutationsPreserveAllUpdates()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto env = isolatedEnv(dir);
+        const QString cfgPath = dir.filePath(QStringLiteral("config/khat/config.json"));
+        ConfigStore store(cfgPath);
+        AppConfig cfg = defaultAppConfig();
+        cfg.accounts.append(AccountConfig{
+            QStringLiteral("acc-1"), QStringLiteral("user@example.com"),
+            QStringLiteral("Initial"), true, QString(), QString()});
+        QString err;
+        QVERIFY2(store.save(cfg, &err), qPrintable(err));
+
+        const QString bin = QCoreApplication::applicationDirPath() + QStringLiteral("/../khat");
+        const QList<QStringList> commands{
+            {QStringLiteral("notify"), QStringLiteral("interval"), QStringLiteral("37")},
+            {QStringLiteral("notify"), QStringLiteral("preview"), QStringLiteral("off")},
+            {QStringLiteral("notify"), QStringLiteral("updates"), QStringLiteral("off")},
+            {QStringLiteral("notify"), QStringLiteral("disable")},
+            {QStringLiteral("config"), QStringLiteral("set"),
+             QStringLiteral("run_in_background"), QStringLiteral("false")},
+            {QStringLiteral("account"), QStringLiteral("disable"), QStringLiteral("acc-1")},
+            {QStringLiteral("account"), QStringLiteral("rename"),
+             QStringLiteral("acc-1"), QStringLiteral("Renamed Concurrent")},
+            {QStringLiteral("account"), QStringLiteral("pubsub"), QStringLiteral("set"),
+             QStringLiteral("acc-1"), QStringLiteral("--topic"),
+             QStringLiteral("projects/my-khat-proj/topics/conc")},
+        };
+
+        std::vector<std::unique_ptr<QProcess>> procs;
+        for (const auto &cmd : commands) {
+            auto p = std::make_unique<QProcess>();
+            p->setProcessEnvironment(env);
+            p->start(bin, cmd);
+            procs.push_back(std::move(p));
+        }
+        for (auto &p : procs) {
+            QVERIFY(p->waitForFinished(10000));
+            QCOMPARE(p->exitCode(), 0);
+        }
+
+        ConfigStore reloaded(cfgPath);
+        QVERIFY2(reloaded.load(&err), qPrintable(err));
+        QCOMPARE(reloaded.config().notifications.pollIntervalMinutes, 37);
+        QCOMPARE(reloaded.config().notifications.showPreview, false);
+        QCOMPARE(reloaded.config().notifications.includeUpdates, false);
+        QCOMPARE(reloaded.config().notifications.enabled, false);
+        QCOMPARE(reloaded.config().runInBackground, false);
+        QCOMPARE(reloaded.config().accounts.first().enabled, false);
+        QCOMPARE(reloaded.config().accounts.first().displayName,
+                 QStringLiteral("Renamed Concurrent"));
+        QCOMPARE(reloaded.config().accounts.first().pubsubTopic,
+                 QStringLiteral("projects/my-khat-proj/topics/conc"));
+    }
+
+    void noOpenJsonEmitsUrlEventImmediately()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto env = isolatedEnv(dir);
+        const QString khatRun = dir.filePath(QStringLiteral("run/khat"));
+        QDir().mkpath(khatRun);
+        QFile::setPermissions(khatRun, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        const QString sock = Ipc::instanceSocketPath(khatRun);
+
+        QLocalServer server;
+        QVERIFY(server.listen(sock));
+        bool sawRequest = false;
+        QObject::connect(&server, &QLocalServer::newConnection, &server, [&] {
+            while (auto *s = server.nextPendingConnection()) {
+                QObject::connect(s, &QLocalSocket::readyRead, s, [s, &sawRequest] {
+                    const QByteArray data = s->readAll();
+                    if (!data.contains("account.add")) {
+                        return;
+                    }
+                    sawRequest = true;
+                    s->write(Ipc::encodeIpcEvent(
+                        1, QStringLiteral("url"),
+                        {{QStringLiteral("url"),
+                          QStringLiteral("https://accounts.google.com/o/oauth2/auth?test=1")}}));
+                    s->flush();
+                    QTimer::singleShot(150, s, [s] {
+                        s->write(Ipc::encodeIpcReply(
+                            1, false, static_cast<int>(Ipc::ExitCode::AuthRequired), {}, {},
+                            QStringLiteral("simulated failure")));
+                        s->flush();
+                        s->disconnectFromServer();
+                    });
+                });
+            }
+        });
+
+        QProcess proc;
+        proc.setProcessEnvironment(env);
+        const QString bin = QCoreApplication::applicationDirPath() + QStringLiteral("/../khat");
+        proc.start(bin, {QStringLiteral("account"), QStringLiteral("add"),
+                         QStringLiteral("--no-open"), QStringLiteral("--json")});
+        QVERIFY(proc.waitForStarted());
+        QByteArray out;
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 5000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            out.append(proc.readAllStandardOutput());
+            if (out.contains('\n')) {
+                break;
+            }
+            if (proc.state() == QProcess::NotRunning) {
+                break;
+            }
+        }
+        QVERIFY(sawRequest);
+        const QByteArray firstLine = out.split('\n').first();
+        const QJsonObject evt = QJsonDocument::fromJson(firstLine).object();
+        QCOMPARE(evt.value(QStringLiteral("event")).toString(), QStringLiteral("url"));
+        QVERIFY(evt.value(QStringLiteral("url")).toString().contains(QStringLiteral("accounts.google.com")));
+        QTRY_VERIFY_WITH_TIMEOUT(proc.state() == QProcess::NotRunning, 5000);
+        QCOMPARE(proc.exitCode(), static_cast<int>(Ipc::ExitCode::AuthRequired));
+    }
+
+    void streamingAccountRemoveWaitsAndPrintsWarning()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto env = isolatedEnv(dir);
+        const QString khatRun = dir.filePath(QStringLiteral("run/khat"));
+        QDir().mkpath(khatRun);
+        QFile::setPermissions(khatRun, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        const QString sock = Ipc::instanceSocketPath(khatRun);
+
+        QLocalServer server;
+        QVERIFY(server.listen(sock));
+        bool sawWaitTrue = false;
+        QObject::connect(&server, &QLocalServer::newConnection, &server, [&] {
+            while (auto *s = server.nextPendingConnection()) {
+                QObject::connect(s, &QLocalSocket::readyRead, s, [s, &sawWaitTrue] {
+                    const QByteArray data = s->readAll();
+                    if (!data.contains("account.remove")) {
+                        return;
+                    }
+                    sawWaitTrue = data.contains("\"wait\":true");
+                    QTimer::singleShot(150, s, [s] {
+                        s->write(Ipc::encodeIpcReply(
+                            1, true, 0,
+                            {{QStringLiteral("warning"), QStringLiteral("revocation offline")}},
+                            QStringLiteral("Account removed with warning: revocation offline")));
+                        s->flush();
+                        s->disconnectFromServer();
+                    });
+                });
+            }
+        });
+
+        QProcess proc;
+        proc.setProcessEnvironment(env);
+        const QString bin = QCoreApplication::applicationDirPath() + QStringLiteral("/../khat");
+        QElapsedTimer elapsed;
+        elapsed.start();
+        proc.start(bin, {QStringLiteral("account"), QStringLiteral("remove"),
+                         QStringLiteral("acc-1"), QStringLiteral("--yes"),
+                         QStringLiteral("--json")});
+        QVERIFY(proc.waitForStarted());
+        QTRY_VERIFY_WITH_TIMEOUT(proc.state() == QProcess::NotRunning, 5000);
+        QVERIFY(sawWaitTrue);
+        QVERIFY(elapsed.elapsed() >= 120);
+        QCOMPARE(proc.exitCode(), 0);
+        const QJsonObject rep = QJsonDocument::fromJson(proc.readAllStandardOutput()).object();
+        QCOMPARE(rep.value(QStringLiteral("warning")).toString(),
+                 QStringLiteral("revocation offline"));
+    }
+
+    void oversizedConfigUpdateAndStatusSucceed()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto env = isolatedEnv(dir);
+        const QString cfgPath = dir.filePath(QStringLiteral("config/khat/config.json"));
+        ConfigStore store(cfgPath);
+        AppConfig cfg = defaultAppConfig();
+        for (int i = 0; i < 300; ++i) {
+            cfg.accounts.append(AccountConfig{
+                QStringLiteral("acc-%1").arg(i, 4, 10, QLatin1Char('0')),
+                QStringLiteral("user%1@example.com").arg(i),
+                QString(180, QLatin1Char('D')),
+                true,
+                QStringLiteral("projects/my-khat-proj/topics/topic-%1").arg(i),
+                QStringLiteral("projects/my-khat-proj/subscriptions/sub-%1").arg(i)});
+        }
+        QString err;
+        QVERIFY2(store.save(cfg, &err), qPrintable(err));
+        QVERIFY(QFileInfo(cfgPath).size() > 70 * 1024);
+
+        const QString daemonBin = QCoreApplication::applicationDirPath() + QStringLiteral("/../khatd");
+        QProcess daemon;
+        daemon.setProcessEnvironment(env);
+        daemon.start(daemonBin, {QStringLiteral("--foreground")});
+        QVERIFY(daemon.waitForStarted());
+        const QString sock = Ipc::instanceSocketPath(dir.filePath(QStringLiteral("run/khat")));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(sock), 4000);
+
+        int rc = -1;
+        QByteArray out = runCli(env, {QStringLiteral("notify"), QStringLiteral("interval"),
+                                      QStringLiteral("25"), QStringLiteral("--json")}, &rc);
+        QCOMPARE(rc, 0);
+        QVERIFY(QJsonDocument::fromJson(out).object().value(QStringLiteral("ok")).toBool());
+
+        out = runCli(env, {QStringLiteral("account"), QStringLiteral("rename"),
+                           QStringLiteral("acc-0000"), QStringLiteral("Updated"),
+                           QStringLiteral("--json")}, &rc);
+        QCOMPARE(rc, 0);
+        QVERIFY(QJsonDocument::fromJson(out).object().value(QStringLiteral("ok")).toBool());
+
+        out = runCli(env, {QStringLiteral("status"), QStringLiteral("--json")}, &rc);
+        QCOMPARE(rc, 0);
+        QVERIFY(out.size() > 64 * 1024);
+        QCOMPARE(QJsonDocument::fromJson(out).object().value(QStringLiteral("config"))
+                     .toObject().value(QStringLiteral("notifications"))
+                     .toObject().value(QStringLiteral("poll_interval_minutes")).toInt(),
+                 25);
+
+        runCli(env, {QStringLiteral("--exit")}, &rc);
+        QVERIFY(daemon.waitForFinished(5000));
+    }
+
+    void statusDoesNotBlockOnSlowSystemctl()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        auto env = isolatedEnv(dir);
+        const QString binDir = dir.filePath(QStringLiteral("fakebin"));
+        QDir().mkpath(binDir);
+        const QString fakeCtl = binDir + QStringLiteral("/systemctl");
+        QFile f(fakeCtl);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("#!/bin/sh\nsleep 2\n"
+                "printf 'LoadState=loaded\\nActiveState=active\\nUnitFileState=disabled\\n"
+                "FragmentPath=/tmp/other.service\\nExecStart={ path=/tmp/other ; }\\n'\n");
+        f.close();
+        QVERIFY(QFile::setPermissions(fakeCtl, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        env.insert(QStringLiteral("PATH"), binDir + QStringLiteral(":/usr/bin:/bin"));
+
+        const QString daemonBin = QCoreApplication::applicationDirPath() + QStringLiteral("/../khatd");
+        QProcess daemon;
+        daemon.setProcessEnvironment(env);
+        daemon.start(daemonBin, {QStringLiteral("--foreground")});
+        QVERIFY(daemon.waitForStarted());
+        const QString sock = Ipc::instanceSocketPath(dir.filePath(QStringLiteral("run/khat")));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(sock), 4000);
+
+        QElapsedTimer elapsed;
+        elapsed.start();
+        int rc = -1;
+        QByteArray out = runCli(env, {QStringLiteral("status"), QStringLiteral("--json")}, &rc);
+        const qint64 ms = elapsed.elapsed();
+        QCOMPARE(rc, 0);
+        QVERIFY(QJsonDocument::fromJson(out).object().value(QStringLiteral("daemonRunning")).toBool());
+        QVERIFY2(ms < 750, qPrintable(QStringLiteral("status blocked %1 ms").arg(ms)));
+
+        runCli(env, {QStringLiteral("--exit")}, &rc);
+        QVERIFY(daemon.waitForFinished(5000));
     }
 };
 
