@@ -72,13 +72,17 @@ public:
     void handleSettingsCommand(const QJsonObject &command);
 
     // Typed domain operations (single authoritative daemon state).
+    using RemovalCallback = std::function<void(
+        bool ok, int code, const QString &message, const QString &warning,
+        const QString &error)>;
     bool checkNow(QString *message = nullptr, int *code = nullptr);
     bool checkAccount(const QString &accountId, QString *message = nullptr, int *code = nullptr);
     bool setMonitoringPaused(bool paused, QString *message = nullptr);
     bool updateConfigPatch(const QJsonObject &patch, QString *error = nullptr);
     bool updateAccount(const QString &accountId, const QJsonObject &patch,
                        QString *error = nullptr, int *code = nullptr);
-    bool removeAccount(const QString &accountId, QString *error = nullptr, int *code = nullptr);
+    bool removeAccount(const QString &accountId, QString *error = nullptr, int *code = nullptr,
+                       RemovalCallback onComplete = {});
     bool beginAddAccount(QString *error = nullptr, int *code = nullptr, bool openBrowser = true);
     bool beginReauthorizeAccount(const QString &accountId, QString *error = nullptr,
                                  int *code = nullptr, bool openBrowser = true);
@@ -134,6 +138,7 @@ signals:
     void reauthorizeAccountRequested(const QString &accountId);
     void accountRemoved(const QString &accountId);
     void authorizationUrlReady(const QUrl &url);
+    void authorizationBrowserFailed(const QUrl &url, const QString &error);
     void authorizationFinished(const QString &accountId, const QString &email, bool newAccount);
     void authorizationFailed(const QString &error);
     void syncBatchFinished();
@@ -156,7 +161,14 @@ private:
     void handleSyncFinished(const SyncResult &result);
     void requestAccountCheck(const QString &accountId);
     void showAccountMessage(const QString &message, bool error = false);
+    const AccountConfig *findAccount(const QString &accountId) const;
     QString emailForAccount(const QString &accountId) const;
+
+    struct PendingRemoval
+    {
+        QString stateError;
+        RemovalCallback callback;
+    };
 
     AppControllerOptions m_options;
     ConfigStore m_config;
@@ -174,6 +186,7 @@ private:
     QList<SyncAccountRequest> m_accountRequests;
     QHash<QString, GmailPush *> m_push;
     QHash<quint64, std::function<void(bool, const QString &)>> m_pendingTestNotifications;
+    QHash<QString, PendingRemoval> m_pendingRemovals;
     quint64 m_nextTestReceipt = (1ULL << 62);
     uint64_t m_configRevision = 0;
     QString m_accountMessage;

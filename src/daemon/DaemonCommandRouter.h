@@ -41,8 +41,12 @@ public:
     // Full status payload for explicit CLI status / account.list calls.
     QJsonObject buildFullStatus(bool includeSeenCounts);
 
-    // Refresh cached autostart status without blocking routine snapshots.
-    void refreshAutostartCache();
+    // Configure canonical executable and unit paths used for exact systemd ownership checks.
+    void setOwnershipPaths(const QString &daemonExe, const QString &unitPath,
+                           const QString &legacyCliExe = {});
+
+    // Refresh cached autostart status asynchronously without blocking the event loop.
+    void refreshAutostartCache(bool force = false);
 
 private:
     void wireControllerSignals();
@@ -50,6 +54,12 @@ private:
                           const QString &message, const QString &error);
     void sendAuthStreamEvent(const QString &event, const QJsonObject &data);
     void refreshSeenCountCache(const QString &accountId);
+    bool isOwnedUnit(const ServiceStatus &status) const;
+    void applyAutostartActionAsync(
+        bool enable,
+        std::function<void(bool ok, int code, const QJsonObject &data,
+                           const QString &message, const QString &error)> callback);
+    void updateAutostartCache(const ServiceStatus &status);
     QJsonObject autostartJson() const;
 
     AppController *m_controller;
@@ -57,8 +67,14 @@ private:
     ServiceControl *m_serviceControl;
     QuitHandler m_quitHandler;
 
+    QString m_expectedDaemonExe;
+    QString m_expectedUnitPath;
+    QString m_expectedLegacyCliExe;
+
     ServiceStatus m_cachedAutostart;
     bool m_autostartCacheValid = false;
+    bool m_autostartRefreshInFlight = false;
+    qint64 m_autostartLastRefreshMs = 0;
     QHash<QString, int> m_cachedSeenCounts;
     QPointer<QLocalSocket> m_authSocket;
     qint64 m_authStreamId = 0;

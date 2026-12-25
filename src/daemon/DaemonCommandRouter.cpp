@@ -6,11 +6,28 @@
 #include "state/StateDatabase.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QLocalSocket>
 #include <QTimer>
 
 #include <utility>
+
+namespace {
+constexpr qint64 kAutostartCacheTtlMs = 5000;
+
+bool sameServiceStatus(const ServiceStatus &a, const ServiceStatus &b)
+{
+    return a.systemdAvailable == b.systemdAvailable
+        && a.unitInstalled == b.unitInstalled
+        && a.enabled == b.enabled
+        && a.active == b.active
+        && a.fragmentPath == b.fragmentPath
+        && a.execStart == b.execStart
+        && a.error == b.error;
+}
+} // namespace
 
 DaemonCommandRouter::DaemonCommandRouter(AppController *controller,
                                          UiSession *uiSession,
@@ -22,8 +39,44 @@ DaemonCommandRouter::DaemonCommandRouter(AppController *controller,
     , m_uiSession(uiSession)
     , m_serviceControl(serviceControl)
     , m_quitHandler(std::move(quitHandler))
+    , m_expectedDaemonExe(QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath())
 {
     wireControllerSignals();
+    if (m_serviceControl) {
+        refreshAutostartCache(true);
+    }
+}
+
+void DaemonCommandRouter::setOwnershipPaths(const QString &daemonExe,
+                                            const QString &unitPath,
+                                            const QString &legacyCliExe)
+{
+    m_expectedDaemonExe = daemonExe;
+    m_expectedUnitPath = unitPath;
+    m_expectedLegacyCliExe = legacyCliExe;
+}
+
+bool DaemonCommandRouter::isOwnedUnit(const ServiceStatus &status) const
+{
+    if (!status.unitInstalled) {
+        return true;
+    }
+    if (!m_serviceControl) {
+        return false;
+    }
+    if (!m_expectedDaemonExe.isEmpty()
+        && m_serviceControl->unitMatchesExecutable(status, m_expectedDaemonExe)) {
+        return true;
+    }
+    if (!m_expectedLegacyCliExe.isEmpty()
+        && m_serviceControl->unitMatchesExecutable(status, m_expectedLegacyCliExe)) {
+        return true;
+    }
+    if (!m_expectedUnitPath.isEmpty()
+        && m_serviceControl->unitMatchesPath(status, m_expectedUnitPath)) {
+        return true;
+    }
+    return false;
 }
 
 void DaemonCommandRouter::wireControllerSignals()
@@ -35,6 +88,14 @@ void DaemonCommandRouter::wireControllerSignals()
             [this](const QUrl &url) {
                 sendAuthStreamEvent(QStringLiteral("url"),
                                     {{QStringLiteral("url"), url.toString(QUrl::FullyEncoded)}});
+            });
+    connect(m_controller, &AppController::authorizationBrowserFailed, this,
+            [this](const QUrl &url, const QString &error) {
+                sendAuthStreamEvent(
+                    QStringLiteral("progress"),
+                    {{QStringLiteral("message"), error},
+                     {QStringLiteral("url"), url.toString(QUrl::FullyEncoded)},
+                     {QStringLiteral("browserLaunchFailed"), true}});
             });
     connect(m_controller, &AppController::authorizationFinished, this,
             [this](const QString &accountId, const QString &email, bool newAccount) {
@@ -49,13 +110,14 @@ void DaemonCommandRouter::wireControllerSignals()
             });
     connect(m_controller, &AppController::authorizationFailed, this,
             [this](const QString &error) {
-                const bool cancelled = error.contains(QStringLiteral("cancelled"),
-                                                      Qt::CaseInsensitive);
-                finishAuthStream(
-                    false,
-                    static_cast<int>(cancelled ? Ipc::ExitCode::Interrupted
-                                               : Ipc::ExitCode::AuthRequired),
-                    {}, QString(), error);
+                Ipc::ExitCode exitCode = Ipc::ExitCode::AuthRequired;
+                if (error.contains(QStringLiteral("cancelled"), Qt::CaseInsensitive)) {
+                    exitCode = Ipc::ExitCode::Interrupted;
+                } else if (error.contains(QStringLiteral("could not be saved"),
+                                          Qt::CaseInsensitive)) {
+                    exitCode = Ipc::ExitCode::ConfigError;
+                }
+                finishAuthStream(false, static_cast<int>(exitCode), {}, QString(), error);
             });
     connect(m_controller, &AppController::accountRemoved, this,
             [this](const QString &accountId) {
@@ -68,15 +130,105 @@ void DaemonCommandRouter::wireControllerSignals()
     });
 }
 
-void DaemonCommandRouter::refreshAutostartCache()
+void DaemonCommandRouter::updateAutostartCache(const ServiceStatus &status)
+{
+    const bool changed = !m_autostartCacheValid || !sameServiceStatus(m_cachedAutostart, status);
+    m_cachedAutostart = status;
+    m_autostartCacheValid = true;
+    m_autostartLastRefreshMs = QDateTime::currentMSecsSinceEpoch();
+    if (changed && m_uiSession) {
+        m_uiSession->schedulePublish();
+    }
+}
+
+void DaemonCommandRouter::refreshAutostartCache(bool force)
 {
     if (!m_serviceControl) {
         m_cachedAutostart = ServiceStatus{};
         m_autostartCacheValid = true;
+        m_autostartLastRefreshMs = QDateTime::currentMSecsSinceEpoch();
         return;
     }
-    m_cachedAutostart = m_serviceControl->status();
-    m_autostartCacheValid = true;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (m_autostartRefreshInFlight) {
+        return;
+    }
+    if (!force && m_autostartCacheValid
+        && (now - m_autostartLastRefreshMs) < kAutostartCacheTtlMs) {
+        return;
+    }
+    m_autostartRefreshInFlight = true;
+    m_serviceControl->statusAsync(this, [this](ServiceStatus status) {
+        m_autostartRefreshInFlight = false;
+        updateAutostartCache(status);
+    });
+}
+
+void DaemonCommandRouter::applyAutostartActionAsync(
+    bool enable,
+    std::function<void(bool ok, int code, const QJsonObject &data,
+                       const QString &message, const QString &error)> callback)
+{
+    if (!m_serviceControl) {
+        if (callback) {
+            callback(false, static_cast<int>(Ipc::ExitCode::Unavailable), {}, {},
+                     QStringLiteral("Service control is unavailable."));
+        }
+        return;
+    }
+    m_serviceControl->statusAsync(this, [this, enable, callback = std::move(callback)](
+                                            ServiceStatus current) mutable {
+        updateAutostartCache(current);
+        if (!current.systemdAvailable) {
+            const QString err = current.error.isEmpty()
+                ? QStringLiteral("systemd user services are not available on this system.")
+                : current.error;
+            if (callback) {
+                callback(false, static_cast<int>(Ipc::ExitCode::Unavailable), autostartJson(),
+                         {}, err);
+            }
+            return;
+        }
+        if (!isOwnedUnit(current)) {
+            const QString owner = current.fragmentPath.isEmpty()
+                ? ServiceControl::parseExecStartExecutable(current.execStart)
+                : current.fragmentPath;
+            const QString err = QStringLiteral(
+                "Refusing to modify khat.service because it belongs to another installation (%1).")
+                                    .arg(owner.isEmpty() ? QStringLiteral("unknown") : owner);
+            m_cachedAutostart.error = err;
+            if (m_uiSession) {
+                m_uiSession->schedulePublish();
+            }
+            if (callback) {
+                callback(false, static_cast<int>(Ipc::ExitCode::Busy), autostartJson(), {}, err);
+            }
+            return;
+        }
+        m_serviceControl->setEnabledAsync(
+            enable, this,
+            [this, enable, callback = std::move(callback)](bool ok, const QString &err) mutable {
+                m_serviceControl->statusAsync(
+                    this,
+                    [this, enable, ok, err, callback = std::move(callback)](
+                        ServiceStatus refreshed) mutable {
+                        if (!ok && refreshed.error.isEmpty()) {
+                            refreshed.error = err;
+                        }
+                        updateAutostartCache(refreshed);
+                        if (callback) {
+                            callback(ok,
+                                     static_cast<int>(ok ? Ipc::ExitCode::Ok
+                                                         : Ipc::ExitCode::Unavailable),
+                                     autostartJson(),
+                                     ok ? (enable ? QStringLiteral("Start at login enabled.")
+                                                  : QStringLiteral("Start at login disabled."))
+                                        : QString(),
+                                     ok ? QString() : err);
+                        }
+                    });
+            });
+    });
 }
 
 void DaemonCommandRouter::refreshSeenCountCache(const QString &accountId)
@@ -105,9 +257,7 @@ QJsonObject DaemonCommandRouter::autostartJson() const
 QJsonObject DaemonCommandRouter::buildUiSnapshot()
 {
     QJsonObject snapshot = m_controller->settingsSnapshot();
-    if (!m_autostartCacheValid) {
-        refreshAutostartCache();
-    }
+    refreshAutostartCache(false);
     snapshot.insert(QStringLiteral("autostart"), autostartJson());
     snapshot.insert(QStringLiteral("versionName"), QStringLiteral(KHAT_VERSION));
     snapshot.insert(QStringLiteral("hasCli"), KHAT_HAS_CLI != 0);
@@ -119,7 +269,7 @@ QJsonObject DaemonCommandRouter::buildUiSnapshot()
 
 QJsonObject DaemonCommandRouter::buildFullStatus(bool includeSeenCounts)
 {
-    refreshAutostartCache();
+    refreshAutostartCache(false);
     QJsonObject snapshot = m_controller->settingsSnapshot();
     snapshot.insert(QStringLiteral("autostart"), autostartJson());
     snapshot.insert(QStringLiteral("versionName"), QStringLiteral(KHAT_VERSION));
@@ -329,6 +479,91 @@ bool DaemonCommandRouter::handleStreamRequest(QLocalSocket *socket,
         return true;
     }
 
+    if (request.cmd == QStringLiteral("account.remove")) {
+        const bool wait = request.args.value(QStringLiteral("wait")).toBool(true);
+        if (!wait) {
+            return false; // handled as one-shot in handleJsonRequest
+        }
+        QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+        QPointer<QLocalSocket> safeSocket(socket);
+        const qint64 reqId = request.id;
+        auto sendReply = [safeSocket, reqId](bool ok, int exitCode, const QJsonObject &data,
+                                             const QString &msg, const QString &err) {
+            if (!safeSocket || safeSocket->state() != QLocalSocket::ConnectedState) {
+                return;
+            }
+            safeSocket->write(Ipc::encodeIpcReply(
+                reqId, ok, exitCode, data, Ipc::sanitizeLineText(msg, 1024),
+                Ipc::sanitizeLineText(err, 1024)));
+            safeSocket->flush();
+            safeSocket->disconnectFromServer();
+        };
+
+        const QString selector = request.args.value(QStringLiteral("account")).toString();
+        const QString id = m_controller->resolveAccountId(selector);
+        if (id.isEmpty()) {
+            sendReply(false, static_cast<int>(Ipc::ExitCode::Error), {}, {},
+                      QStringLiteral("Account not found: %1").arg(selector));
+            return true;
+        }
+        QString startErr;
+        int exitCode = static_cast<int>(Ipc::ExitCode::Error);
+        const bool started = m_controller->removeAccount(
+            id, &startErr, &exitCode,
+            [sendReply](bool ok, int code, const QString &msg, const QString &warning,
+                        const QString &err) {
+                QJsonObject data;
+                if (!warning.isEmpty()) {
+                    data.insert(QStringLiteral("warning"), warning);
+                }
+                sendReply(ok, code, data, msg, err);
+            });
+        if (!started) {
+            sendReply(false, exitCode, {}, {}, startErr);
+        }
+        return true;
+    }
+
+    if (request.cmd == QStringLiteral("service.autostart")) {
+        const QString action =
+            request.args.value(QStringLiteral("action")).toString(QStringLiteral("status"));
+        QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+        QPointer<QLocalSocket> safeSocket(socket);
+        const qint64 reqId = request.id;
+        auto sendReply = [safeSocket, reqId](bool ok, int exitCode, const QJsonObject &data,
+                                             const QString &msg, const QString &err) {
+            if (!safeSocket || safeSocket->state() != QLocalSocket::ConnectedState) {
+                return;
+            }
+            safeSocket->write(Ipc::encodeIpcReply(
+                reqId, ok, exitCode, data, Ipc::sanitizeLineText(msg, 1024),
+                Ipc::sanitizeLineText(err, 1024)));
+            safeSocket->flush();
+            safeSocket->disconnectFromServer();
+        };
+        if (!m_serviceControl) {
+            sendReply(false, static_cast<int>(Ipc::ExitCode::Unavailable), {}, {},
+                      QStringLiteral("Service control is unavailable."));
+            return true;
+        }
+        if (action == QStringLiteral("status")) {
+            m_serviceControl->statusAsync(
+                this, [this, sendReply](ServiceStatus st) {
+                    updateAutostartCache(st);
+                    sendReply(true, static_cast<int>(Ipc::ExitCode::Ok), autostartJson(),
+                              QString(), QString());
+                });
+            return true;
+        }
+        if (action == QStringLiteral("enable") || action == QStringLiteral("disable")) {
+            applyAutostartActionAsync(action == QStringLiteral("enable"), sendReply);
+            return true;
+        }
+        sendReply(false, static_cast<int>(Ipc::ExitCode::Usage), {}, {},
+                  QStringLiteral("Unknown autostart action: %1").arg(action));
+        return true;
+    }
+
     return false;
 }
 
@@ -450,7 +685,13 @@ bool DaemonCommandRouter::handleJsonRequest(const Ipc::IpcRequest &request, QJso
             *error = err;
             return false;
         }
-        *message = QStringLiteral("Account removed.");
+        const bool pending = m_controller->hasPendingOperation();
+        if (pending) {
+            *data = {{QStringLiteral("pending"), true}};
+            *message = QStringLiteral("Account removal started.");
+        } else {
+            *message = QStringLiteral("Account removed.");
+        }
         return true;
     }
     if (cmd == QStringLiteral("account.update")) {
@@ -470,7 +711,12 @@ bool DaemonCommandRouter::handleJsonRequest(const Ipc::IpcRequest &request, QJso
             *error = err;
             return false;
         }
-        *data = buildUiSnapshot();
+        // Return a compact acknowledgment so large configs never breach the
+        // 64 KiB mutation reply cap after succeeding on disk.
+        *data = {
+            {QStringLiteral("id"), id},
+            {QStringLiteral("revision"), static_cast<qint64>(m_controller->configRevision())},
+        };
         *message = QStringLiteral("Account updated.");
         return true;
     }
@@ -489,7 +735,6 @@ bool DaemonCommandRouter::handleJsonRequest(const Ipc::IpcRequest &request, QJso
             return setErr(err, Ipc::ExitCode::ConfigError);
         }
         *data = {
-            {QStringLiteral("config"), appConfigToJson(m_controller->configStore()->config())},
             {QStringLiteral("revision"), static_cast<qint64>(m_controller->configRevision())},
         };
         *message = QStringLiteral("Configuration updated.");
@@ -573,31 +818,19 @@ bool DaemonCommandRouter::handleJsonRequest(const Ipc::IpcRequest &request, QJso
                           Ipc::ExitCode::Unavailable);
         }
         if (action == QStringLiteral("status")) {
-            refreshAutostartCache();
+            refreshAutostartCache(false);
             *data = autostartJson();
             return true;
         }
-        QString err;
-        bool ok = false;
-        if (action == QStringLiteral("enable")) {
-            ok = m_serviceControl->enable(&err);
-        } else if (action == QStringLiteral("disable")) {
-            ok = m_serviceControl->disable(&err);
-        } else {
+        if (action != QStringLiteral("enable") && action != QStringLiteral("disable")) {
             return setErr(QStringLiteral("Unknown autostart action: %1").arg(action),
                           Ipc::ExitCode::Usage);
         }
-        refreshAutostartCache();
-        *data = autostartJson();
-        if (!ok) {
-            return setErr(err, Ipc::ExitCode::Unavailable);
-        }
-        *message = action == QStringLiteral("enable")
-            ? QStringLiteral("Start at login enabled.")
-            : QStringLiteral("Start at login disabled.");
-        if (m_uiSession) {
-            m_uiSession->schedulePublish();
-        }
+        const bool enable = action == QStringLiteral("enable");
+        applyAutostartActionAsync(enable, {});
+        *data = {{QStringLiteral("pending"), true}};
+        *message = enable ? QStringLiteral("Updating login autostart (enabling)...")
+                          : QStringLiteral("Updating login autostart (disabling)...");
         return true;
     }
     if (cmd == QStringLiteral("service.status")) {

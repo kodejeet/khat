@@ -11,6 +11,7 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -164,6 +165,15 @@ int main(int argc, char *argv[])
     };
 
     DaemonCommandRouter commandRouter(&controller, &uiSession, &serviceControl, performQuit);
+    {
+        const QString selfDaemon = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
+        const QString prefix = QDir::cleanPath(QFileInfo(selfDaemon).absolutePath()
+                                               + QStringLiteral("/../.."));
+        commandRouter.setOwnershipPaths(
+            selfDaemon,
+            prefix + QStringLiteral("/share/systemd/user/khat.service"),
+            prefix + QStringLiteral("/bin/khat"));
+    }
     router = &commandRouter;
     uiSession.setCommandHandler(
         [&commandRouter](const Ipc::IpcRequest &req, QJsonObject *data,

@@ -62,8 +62,10 @@ public:
     bool hasPubSubGrant(const QString &accountId) const override;
 
     bool isAuthorizing() const { return m_flow != nullptr; }
-    bool beginAddAccount();
-    bool beginReauthorizeAccount(const QString &accountId);
+    bool isAccountRemovalPending(const QString &accountId) const;
+    bool consumeLocalDeleteFailure(const QString &accountId);
+    bool beginAddAccount(bool openBrowser = true);
+    bool beginReauthorizeAccount(const QString &accountId, bool openBrowser = true);
     void cancelAuthorization();
 
     // Refreshes an expired/rejected access token using its stored refresh token.
@@ -87,6 +89,7 @@ signals:
     // Emitted before opening the browser. Contains the PKCE challenge/state
     // query but never a token or client secret.
     void authorizationUrlReady(const QUrl &url);
+    void browserLaunchFailed(const QUrl &url, const QString &error);
     void authorizationFinished(const QString &accountId, const QString &email,
                                bool newAccount);
     void authorizationFailed(const QString &error);
@@ -132,7 +135,7 @@ private:
     };
 
     bool ensureOAuthClientConfig(QString *error);
-    void startAuthorization(const QString &reauthorizeAccountId);
+    void startAuthorization(const QString &reauthorizeAccountId, bool openBrowser);
     void handleLoopbackCallback(const QString &code, const QString &state);
     void handleTokenReceived(const QString &requestId, const OAuthToken &token);
     void handleTokenRevoked(const QString &requestId);
@@ -195,6 +198,7 @@ private:
 
     QSet<QString> m_removalLoadPending;
     QSet<QString> m_removalDeletePending;
+    QSet<QString> m_failedLocalDeletes;
     QHash<QString, QString> m_removalWarnings;
     quint64 m_requestCounter = 0;
 };

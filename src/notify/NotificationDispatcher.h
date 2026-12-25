@@ -23,6 +23,8 @@ public:
                            StateDatabase *state, QObject *parent = nullptr);
 
     void setConfig(const NotificationConfig &config);
+    void setPaused(bool paused);
+    bool isPaused() const { return m_paused; }
     void forgetAccount(const QString &accountId);
     NotificationConfig config() const { return m_config; }
 
@@ -55,4 +57,5 @@ private:
     NotificationService *m_service;
     StateDatabase *m_state;
     NotificationConfig m_config = defaultAppConfig().notifications;
+    bool m_paused = false;
 };

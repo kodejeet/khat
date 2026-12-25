@@ -230,6 +230,16 @@ void AppController::shutdown()
         m_sync.cancelAccount(request.accountId);
     }
     m_pendingTestNotifications.clear();
+    if (!m_pendingRemovals.isEmpty()) {
+        const auto pending = std::exchange(m_pendingRemovals, {});
+        for (auto it = pending.constBegin(); it != pending.constEnd(); ++it) {
+            if (it.value().callback) {
+                it.value().callback(
+                    false, static_cast<int>(Ipc::ExitCode::Unavailable), QString(), QString(),
+                    QStringLiteral("Account removal was interrupted because khatd is shutting down."));
+            }
+        }
+    }
     m_queuedAccountChecks.clear();
     m_checkAfterCurrent = false;
     emit stopping();
@@ -286,6 +296,15 @@ void AppController::setupOAuth()
         }
         m_oauthInitialLoadPending = false;
         applyConfiguration(m_config.config());
+        if (!m_queuedAccountChecks.isEmpty()) {
+            const auto queued = std::exchange(m_queuedAccountChecks, {});
+            if (!m_scheduler.isCheckRunning() && !m_suspended && !m_monitoringPaused
+                && m_connectivity.isOnline() && m_scheduler.isRunning()) {
+                for (const QString &accountId : queued) {
+                    requestAccountCheck(accountId);
+                }
+            }
+        }
         logAccountState();
     });
     connect(manager, &OAuthManager::tokenCacheChanged, this, [this] {
@@ -314,6 +333,11 @@ void AppController::setupOAuth()
         emit authorizationUrlReady(url);
         emit settingsChanged();
     });
+    connect(manager, &OAuthManager::browserLaunchFailed, this,
+            [this](const QUrl &url, const QString &error) {
+                showAccountMessage(error, true);
+                emit authorizationBrowserFailed(url, error);
+            });
     connect(manager, &OAuthManager::authorizationBusyChanged, this, [this](bool busy) {
         if (!busy) {
             m_lastAuthorizationUrl.clear();
@@ -363,7 +387,48 @@ void AppController::setupOAuth()
                     true);
             });
     connect(manager, &OAuthManager::tokenRemoved, this,
-            [this](const QString &, const QString &warning) {
+            [this, manager](const QString &accountId, const QString &warning) {
+                const bool localDeleteFailed = manager->consumeLocalDeleteFailure(accountId);
+                if (m_pendingRemovals.contains(accountId)) {
+                    PendingRemoval pending = m_pendingRemovals.take(accountId);
+                    if (!pending.stateError.isEmpty() || localDeleteFailed) {
+                        QStringList parts;
+                        if (!pending.stateError.isEmpty()) {
+                            parts.append(QStringLiteral("Local sync state cleanup failed: %1")
+                                             .arg(pending.stateError));
+                        }
+                        if (!warning.isEmpty()) {
+                            parts.append(warning);
+                        } else if (localDeleteFailed) {
+                            parts.append(QStringLiteral(
+                                "The local Secret Service token could not be deleted."));
+                        }
+                        const QString err = parts.join(QStringLiteral(" "));
+                        showAccountMessage(err, true);
+                        if (pending.callback) {
+                            pending.callback(false, static_cast<int>(Ipc::ExitCode::Error),
+                                             QString(), warning, err);
+                        }
+                    } else if (!warning.isEmpty()) {
+                        const QString msg =
+                            QStringLiteral("Account removed with warning: %1").arg(warning);
+                        qWarning().noquote() << "Token removal warning:" << warning;
+                        showAccountMessage(msg, true);
+                        if (pending.callback) {
+                            pending.callback(true, static_cast<int>(Ipc::ExitCode::Ok),
+                                             msg, warning, QString());
+                        }
+                    } else {
+                        const QString msg = QStringLiteral("Account removed.");
+                        showAccountMessage(msg, false);
+                        if (pending.callback) {
+                            pending.callback(true, static_cast<int>(Ipc::ExitCode::Ok),
+                                             msg, QString(), QString());
+                        }
+                    }
+                    emit settingsChanged();
+                    return;
+                }
                 if (warning.isEmpty()) {
                     showAccountMessage(QStringLiteral("Stored Google authorization removed."));
                 } else {
@@ -427,13 +492,7 @@ bool AppController::beginAddAccount(QString *error, int *code, bool openBrowser)
         showAccountMessage(msg, true);
         return false;
     }
-    if (!openBrowser) {
-        m_oauthManager->setBrowserOpener([](const QUrl &) { return true; });
-    }
-    const bool started = m_oauthManager->beginAddAccount();
-    if (!openBrowser) {
-        m_oauthManager->setBrowserOpener({});
-    }
+    const bool started = m_oauthManager->beginAddAccount(openBrowser);
     if (!started) {
         if (error && error->isEmpty()) {
             *error = m_accountMessage.isEmpty()
@@ -488,13 +547,19 @@ bool AppController::beginReauthorizeAccount(const QString &accountId, QString *e
         showAccountMessage(msg, true);
         return false;
     }
-    if (!openBrowser) {
-        m_oauthManager->setBrowserOpener([](const QUrl &) { return true; });
+    if (m_pendingRemovals.contains(accountId)
+        || m_oauthManager->isAccountRemovalPending(accountId)) {
+        const QString msg = QStringLiteral("Account removal is still in progress. Please try again.");
+        if (error) {
+            *error = msg;
+        }
+        if (code) {
+            *code = static_cast<int>(Ipc::ExitCode::Busy);
+        }
+        showAccountMessage(msg, true);
+        return false;
     }
-    const bool started = m_oauthManager->beginReauthorizeAccount(accountId);
-    if (!openBrowser) {
-        m_oauthManager->setBrowserOpener({});
-    }
+    const bool started = m_oauthManager->beginReauthorizeAccount(accountId, openBrowser);
     if (!started) {
         if (error && error->isEmpty()) {
             *error = m_accountMessage.isEmpty()
@@ -570,11 +635,11 @@ void AppController::handleAuthorizationFinished(const QString &accountId,
             // written to the configuration.
             m_oauthManager->removeAccountToken(accountId);
         }
-        showAccountMessage(
-            QStringLiteral("Google authorization succeeded, but the account could not be "
-                           "saved: %1")
-                .arg(error),
-            true);
+        const QString msg = QStringLiteral(
+            "Google authorization succeeded, but the account could not be saved: %1")
+                                .arg(error);
+        showAccountMessage(msg, true);
+        emit authorizationFailed(msg);
         return;
     }
 
@@ -665,14 +730,20 @@ void AppController::showAccountMessage(const QString &message, bool error)
     emit settingsChanged();
 }
 
-QString AppController::emailForAccount(const QString &accountId) const
+const AccountConfig *AppController::findAccount(const QString &accountId) const
 {
     for (const AccountConfig &account : m_config.config().accounts) {
         if (account.id == accountId) {
-            return account.email;
+            return &account;
         }
     }
-    return QString();
+    return nullptr;
+}
+
+QString AppController::emailForAccount(const QString &accountId) const
+{
+    const AccountConfig *account = findAccount(accountId);
+    return account ? account->email : QString();
 }
 
 void AppController::applyConfiguration(const AppConfig &config)
@@ -681,6 +752,7 @@ void AppController::applyConfiguration(const AppConfig &config)
         m_oauthManager->setAccounts(config.accounts);
     }
     m_dispatcher->setConfig(config.notifications);
+    m_dispatcher->setPaused(m_monitoringPaused);
     if (!m_scheduler.setIntervalMinutes(config.notifications.pollIntervalMinutes)) {
         qWarning().noquote() << "Ignoring an invalid polling interval.";
     }
@@ -743,7 +815,9 @@ void AppController::applyConfiguration(const AppConfig &config)
 
     if (requests.isEmpty()) {
         m_checkAfterCurrent = false;
-        m_queuedAccountChecks.clear();
+        if (!m_oauthInitialLoadPending) {
+            m_queuedAccountChecks.clear();
+        }
         m_scheduler.stop();
         return;
     }
@@ -922,7 +996,7 @@ bool AppController::hasPubSubGrant(const QString &accountId) const
 
 bool AppController::hasPendingOperation() const
 {
-    return isAuthorizing();
+    return isAuthorizing() || !m_pendingRemovals.isEmpty();
 }
 
 bool AppController::isAuthorizing() const
@@ -994,6 +1068,7 @@ bool AppController::setMonitoringPaused(bool paused, QString *message)
         return true;
     }
     m_monitoringPaused = paused;
+    m_dispatcher->setPaused(paused);
     if (paused) {
         m_queuedAccountChecks.clear();
         m_checkAfterCurrent = false;
@@ -1107,11 +1182,25 @@ bool AppController::checkAccount(const QString &accountId, QString *message, int
         setResult(QStringLiteral("The session is suspended."), Ipc::ExitCode::Busy);
         return false;
     }
-    const QString email = emailForAccount(accountId);
-    if (email.isEmpty()) {
+    const AccountConfig *account = findAccount(accountId);
+    if (!account) {
         setResult(QStringLiteral("Account not found."), Ipc::ExitCode::Error);
         return false;
     }
+    if (!account->enabled) {
+        setResult(QStringLiteral("Account %1 is disabled.").arg(account->email),
+                  Ipc::ExitCode::AuthRequired);
+        return false;
+    }
+    if (m_oauthInitialLoadPending) {
+        m_queuedAccountChecks.insert(accountId);
+        setResult(QStringLiteral("Gmail check for %1 will run as soon as the saved "
+                                 "authorizations finish loading.")
+                      .arg(account->email),
+                  Ipc::ExitCode::Ok);
+        return true;
+    }
+    const QString email = account->email;
     const bool authorized = std::any_of(
         m_accountRequests.cbegin(), m_accountRequests.cend(),
         [&](const SyncAccountRequest &req) { return req.accountId == accountId; });
@@ -1334,7 +1423,8 @@ bool AppController::updateAccount(const QString &accountId, const QJsonObject &p
     return true;
 }
 
-bool AppController::removeAccount(const QString &accountId, QString *error, int *code)
+bool AppController::removeAccount(const QString &accountId, QString *error, int *code,
+                                  RemovalCallback onComplete)
 {
     auto fail = [this, error, code](const QString &msg, Ipc::ExitCode exitCode) {
         if (error) {
@@ -1357,6 +1447,11 @@ bool AppController::removeAccount(const QString &accountId, QString *error, int 
         return fail(QStringLiteral("Cannot remove an account while Google authorization is in progress."),
                     Ipc::ExitCode::Busy);
     }
+    if (m_pendingRemovals.contains(accountId)
+        || (m_oauthManager && m_oauthManager->isAccountRemovalPending(accountId))) {
+        return fail(QStringLiteral("Account removal is already in progress."),
+                    Ipc::ExitCode::Busy);
+    }
     AppConfig config = m_config.config();
     if (!config.accounts.removeIf([&](const auto &a) { return a.id == accountId; })) {
         return fail(QStringLiteral("Account not found."), Ipc::ExitCode::Error);
@@ -1367,12 +1462,35 @@ bool AppController::removeAccount(const QString &accountId, QString *error, int 
     }
     ++m_configRevision;
     applyConfiguration(config);
-    handleAccountRemoval(accountId);
     QString stateError;
     if (!m_state.deleteAccount(accountId, &stateError)) {
         showAccountMessage(stateError, true);
     }
+    if (m_oauthManager) {
+        m_pendingRemovals.insert(accountId, PendingRemoval{stateError, std::move(onComplete)});
+        handleAccountRemoval(accountId);
+        emit settingsChanged();
+        return true;
+    }
+    handleAccountRemoval(accountId);
     emit settingsChanged();
+    if (onComplete) {
+        if (!stateError.isEmpty()) {
+            onComplete(false, static_cast<int>(Ipc::ExitCode::Error), QString(), QString(),
+                       QStringLiteral("Local sync state cleanup failed: %1").arg(stateError));
+        } else {
+            onComplete(true, static_cast<int>(Ipc::ExitCode::Ok),
+                       QStringLiteral("Account removed."), QString(), QString());
+        }
+    } else if (!stateError.isEmpty()) {
+        if (error) {
+            *error = stateError;
+        }
+        if (code) {
+            *code = static_cast<int>(Ipc::ExitCode::Error);
+        }
+        return false;
+    }
     return true;
 }
 

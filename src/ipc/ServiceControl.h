@@ -2,6 +2,10 @@
 
 #include <QString>
 
+#include <functional>
+
+class QObject;
+
 struct ServiceStatus
 {
     bool systemdAvailable = false;
@@ -22,18 +26,29 @@ public:
 
     bool isAvailable() const;
     ServiceStatus status() const;
+    void statusAsync(QObject *context, std::function<void(ServiceStatus)> callback) const;
 
     bool enable(QString *error = nullptr) const;
     bool disable(QString *error = nullptr) const;
+    void setEnabledAsync(bool enable, QObject *context,
+                         std::function<void(bool ok, const QString &error)> callback) const;
     bool start(QString *error = nullptr) const;
     bool stop(QString *error = nullptr) const;
     bool restart(QString *error = nullptr) const;
     bool tryRestart(QString *error = nullptr) const;
     bool daemonReload(QString *error = nullptr) const;
 
-    // Returns true when the installed/active unit points to expectedExecutable.
+    // Extracts the exact executable path from systemctl's ExecStart output or a
+    // raw unit ExecStart= line (handles quoting and systemd escapes).
+    static QString parseExecStartExecutable(const QString &execStart);
+    static ServiceStatus parseShowOutput(const QString &showOut);
+
+    // Returns true only when the unit's parsed executable matches expectedExecutable
+    // exactly after canonicalization (never substring matching).
     bool unitMatchesExecutable(const ServiceStatus &status,
                                const QString &expectedExecutable) const;
+    bool unitMatchesPath(const ServiceStatus &status,
+                         const QString &expectedUnitPath) const;
 
 private:
     bool run(const QStringList &args, QString *stdoutText, QString *stderrText,
