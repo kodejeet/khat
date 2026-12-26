@@ -29,6 +29,7 @@ struct AppConfig
     int schemaVersion = 1;
     QList<AccountConfig> accounts;
     NotificationConfig notifications;
+    bool runInBackground = true;
 };
 
 constexpr int kDefaultPollIntervalMinutes = 180;

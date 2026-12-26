@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>User guide — khat</title>
+  <meta name="description" content="Set up Gmail, edit accounts, test alerts and manage background checks with the khat GUI and CLI.">
+  <link rel="canonical" href="https://kodejeet.github.io/khat/guide.html">
+  <meta name="theme-color" content="#161514">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
+  <link rel="stylesheet" href="style.css?v=5">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./"><img src="assets/icon.png" alt="" width="34" height="34">khat</a>
+      <nav aria-label="Main">
+        <ul>
+          <li><a href="index.html#features">Features</a></li>
+          <li><a href="index.html#install">Install</a></li>
+          <li class="manual-link"><a href="guide.html" aria-current="page">User guide</a></li>
+          <li><a href="privacy.html">Privacy</a></li>
+          <li><a href="support.html">Support</a></li>
+          <li><a class="github" href="https://github.com/kodejeet/khat">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" stroke="none"><path d="M12 0a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.24c-3.34.72-4.04-1.42-4.04-1.42-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.08-.73.08-.73 1.2.08 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.5.99.11-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.17 0 0 1.01-.32 3.3 1.23a11.52 11.52 0 0 1 6 0c2.29-1.55 3.29-1.23 3.29-1.23.66 1.65.25 2.87.12 3.17.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.82 1.1.82 2.22v3.31c0 .32.21.7.83.58A12 12 0 0 0 12 0Z"/></svg>
+            GitHub
+          </a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap manual">
+    <div class="guide-intro">
+<h1 id="khat-user-guide">khat user guide</h1>
+<p class="lead">Connect a Gmail account, send a test alert and choose when khat checks for mail. The screenshots show the modular build with sample accounts. The older v0.1.32 release has different controls.</p>
+    </div>
+    <nav class="chapters" aria-label="Guide sections">
+      <strong>On this page</strong>
+        <a href="#open-khat">Open khat</a>
+        <a href="#accounts">Accounts</a>
+        <a href="#edit-an-account">Edit an account</a>
+        <a href="#notifications">Notifications</a>
+        <a href="#status">Status</a>
+        <a href="#system">System</a>
+        <a href="#terminal-shortcuts">Terminal shortcuts</a>
+    </nav>
+    <article>
+<h2 id="open-khat">Open khat</h2>
+<table>
+<thead>
+<tr class="header">
+<th>Installed profile</th>
+<th>How to get started</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>GUI only</td>
+<td>Open <strong>khat</strong> from Applications or run <code>~/.local/bin/khat-settings</code>.</td>
+</tr>
+<tr class="even">
+<td>CLI only</td>
+<td>Run <code>khat account add</code> and finish signing in through your browser.</td>
+</tr>
+<tr class="odd">
+<td>Both</td>
+<td>Use either frontend. Run <code>khat settings open</code> to bring the window forward.</td>
+</tr>
+</tbody>
+</table>
+<p>Both frontends use the same accounts and preferences. If your terminal cannot find <code>khat</code>, try <code>~/.local/bin/khat</code>. To change profiles, run the <a href="https://github.com/kodejeet/khat/blob/feat/modular-frontends/docs/installation.md#3-install-for-the-current-user">installer</a> from the modular checkout with <code>--gui</code>, <code>--cli</code> or <code>--both</code>.</p>
+<h2 id="accounts">Accounts</h2>
+<a class="guide-shot" href="assets/screenshots/khat-settings-accounts.png?v=modular-1"><img src="assets/screenshots/khat-settings-accounts.png?v=modular-1" alt="Accounts with three example inboxes and one disabled account" width="1880" height="1320" loading="lazy"></a>
+<ol type="1">
+<li>Choose <strong>Add Account…</strong> and sign in with Google. Review the requested Gmail access. If the browser does not open, use <strong>Copy URL</strong> and open the link on this computer. Keep that link private.</li>
+<li>Wait for the first successful sync. It records existing messages silently. Send a new message from a different account to test delivery.</li>
+<li>Select the receiving account and press <strong>Check</strong>. Use <strong>Status → Check now</strong> to check all enabled accounts. Click the desktop alert to open the message in Gmail.</li>
+</ol>
+<p><strong>Disable</strong> pauses one inbox and keeps its settings. <strong>Enable</strong> brings it back. <strong>Reauthorize…</strong> refreshes Google access. <strong>Remove…</strong> disconnects the selected account, clears its local history and requests revocation. If revocation fails, review <a href="https://myaccount.google.com/permissions">Google permissions</a>. Removing an account leaves the messages in Gmail.</p>
+<h2 id="edit-an-account">Edit an account</h2>
+<a class="guide-shot" href="assets/screenshots/khat-settings-edit.png?v=modular-1"><img src="assets/screenshots/khat-settings-edit.png?v=modular-1" alt="Edit account dialog with a display name and example Pub/Sub paths" class="editor-shot" width="1040" height="766" loading="lazy"></a>
+<p>Choose <strong>Edit…</strong> to give the selected inbox a display name. Leave the two Pub/Sub fields empty for ordinary scheduled checks.</p>
+<p>For inbox events, first follow the <a href="https://github.com/kodejeet/khat/blob/feat/modular-frontends/docs/google-oauth-setup.md#optional-inbox-events">Google Cloud setup</a>. Enter the full paths for a dedicated topic and pull subscription in the same project. A blank subscription defaults to the topic name plus <code>-sub</code>. Choose <strong>Save</strong>, then <strong>Reauthorize…</strong> and check <strong>Status → Pub/Sub</strong> for <strong>Listening</strong>. Use <strong>Clear Pub/Sub → Save</strong> to return to scheduled checks.</p>
+<h2 id="notifications">Notifications</h2>
+<a class="guide-shot" href="assets/screenshots/khat-settings-notifications.png?v=modular-1"><img src="assets/screenshots/khat-settings-notifications.png?v=modular-1" alt="Notification switches, a 30-minute interval and the Send test button" width="1880" height="1320" loading="lazy"></a>
+<ul>
+<li>Choose <strong>Send test</strong> to check desktop delivery without waiting for mail. This test works independently of Gmail sync.</li>
+<li>Turn off <strong>Message preview</strong> to hide the snippet. The sender and subject can still appear.</li>
+<li>Turn off <strong>Updates category</strong> to skip Gmail’s Updates tab. Promotions, Social, Forums, Spam and Trash are always excluded.</li>
+<li>Set <strong>Check interval</strong> between 5 and 1,440 minutes. The default is 180 minutes. A healthy Pub/Sub listener uses inbox events with a daily safety check. Polling resumes if the listener fails.</li>
+</ul>
+<p>Changes save automatically. To stop checking mail entirely for a while, use <strong>System → Pause monitoring</strong>.</p>
+<h2 id="status">Status</h2>
+<a class="guide-shot" href="assets/screenshots/khat-settings-status.png?v=modular-1"><img src="assets/screenshots/khat-settings-status.png?v=modular-1" alt="Status showing monitoring, connection, last and next checks and individual inboxes" width="1880" height="1320" loading="lazy"></a>
+<p><strong>Last successful sync</strong> shows the most recent success across accounts. Look at the individual inboxes when one account is late. <strong>Next scheduled check</strong> shows when the next check is due. Offline checks wait for connectivity. After repeated failures, khat waits longer between retries.</p>
+<p>If the test alert works but mail alerts do not, check that the account is enabled, monitoring is active and the new message arrived after the first sync. Check <strong>Last error</strong> before reauthorizing. If the test alert also fails, review the delivery error on <strong>Notifications</strong>, GNOME notification permissions and Do Not Disturb.</p>
+<h2 id="system">System</h2>
+<a class="guide-shot" href="assets/screenshots/khat-settings-system.png?v=modular-1"><img src="assets/screenshots/khat-settings-system.png?v=modular-1" alt="System controls for background checks, login, pause, quit and diagnostics" width="1880" height="1320" loading="lazy"></a>
+<table>
+<thead>
+<tr class="header">
+<th>To do this</th>
+<th>Use this control</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Keep receiving alerts after closing Settings</td>
+<td>Turn on <strong>Run in background</strong>. With it off, closing Settings also stops the checker.</td>
+</tr>
+<tr class="even">
+<td>Start the checker on desktop login</td>
+<td>Enable <strong>Start at login</strong>. It needs the systemd user service and works independently of the background switch.</td>
+</tr>
+<tr class="odd">
+<td>Stop checks temporarily</td>
+<td>Choose <strong>Pause monitoring</strong>, then <strong>Resume monitoring</strong> when ready.</td>
+</tr>
+<tr class="even">
+<td>Stop khat now</td>
+<td>Choose <strong>Quit khat</strong>. This leaves the next login preference unchanged.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Ctrl+Tab</strong> and <strong>Ctrl+Shift+Tab</strong> move between sections. <strong>Ctrl+W</strong> and <strong>Ctrl+Q</strong> close the window. The System page also shows the OAuth client, installed profile and version. <strong>Copy</strong> copies the journal command. Run it in a terminal, then press <strong>Ctrl+C</strong> to stop following the logs. Redact addresses, sign-in links and message details before sharing any output.</p>
+<h2 id="terminal-shortcuts">Terminal shortcuts</h2>
+<p>Use these commands with the CLI or Both profile. Replace the example address with one listed by <code>khat account list</code>.</p>
+<pre class="sh"><code>khat account list
+khat check --account studio@example.com
+khat notify test
+khat notify preview off
+khat notify interval 30
+khat status --json
+khat service pause
+khat service resume
+khat service background on
+khat service autostart status</code></pre>
+<p>Run <code>khat help account</code> for account commands or <code>man khat</code> for the full reference. See <a href="https://github.com/kodejeet/khat/blob/feat/modular-frontends/docs/operations.md#status-and-logs">troubleshooting</a> for logs and <a href="https://github.com/kodejeet/khat/blob/feat/modular-frontends/docs/installation.md#9-remove-the-application-completely">removal instructions</a> for uninstall options.</p>
+      <p><a href="#main">Back to top ↑</a></p>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <p>© 2026 khat contributors · GPL-3.0-or-later</p>
+      <div class="footer-links">
+        <a href="guide.html">User guide</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="terms.html">Terms</a>
+        <a href="support.html">Support</a>
+        <a href="https://github.com/kodejeet/khat">App source</a>
+        <a href="https://github.com/kodejeet/kodejeet.github.io">Website source</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

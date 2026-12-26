@@ -54,6 +54,21 @@ const SyncAccountRequest *SyncScheduler::findAccount(const QString &accountId) c
     return nullptr;
 }
 
+qint64 SyncScheduler::accountNextCheckEpoch(const QString &accountId) const
+{
+    if (!m_active || !findAccount(accountId)) {
+        return 0;
+    }
+    if (m_connectivity && !m_connectivity->isOnline()) {
+        return 0;
+    }
+    const auto it = m_dueAtMs.constFind(accountId);
+    if (it == m_dueAtMs.cend()) {
+        return 0;
+    }
+    return it.value() / 1000;
+}
+
 bool SyncScheduler::setIntervalMinutes(int minutes)
 {
     if (minutes < kMinIntervalMinutes || minutes > kMaxIntervalMinutes) {

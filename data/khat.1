@@ -3,10 +3,13 @@
 khat \- ख़त (letter) \- native Gmail notifications for GNOME
 .SH SYNOPSIS
 .B khat
+[\fIcommand\fP] [\fIoptions\fP]
+.br
+.B khat
 [\fB\-s\fP | \fB\-\-settings\fP | \fB\-\-close\-settings\fP]
 .br
 .B khat
-[\fB\-b\fP | \fB\-\-background\fP] [\fB\-\-foreground\fP]
+[\fB\-b\fP | \fB\-\-background\fP] [\fB\-f\fP | \fB\-\-foreground\fP]
 .br
 .B khat
 [\fB\-c\fP | \fB\-\-check\-now\fP]
@@ -15,105 +18,278 @@ khat \- ख़त (letter) \- native Gmail notifications for GNOME
 [\fB\-e\fP | \fB\-\-exit\fP]
 .br
 .B khat
-[\fB\-h\fP | \fB\-\-help\fP] | [\fB\-v\fP | \fB\-\-version\fP]
+[\fB\-h\fP | \fB\-\-help\fP] | [\fB\-v\fP | \fB\-\-version\fP] [\fB\-\-json\fP]
 .SH DESCRIPTION
 .B khat
 watches Gmail and raises a native GNOME desktop notification for new inbox
-messages. Checks run on a quiet schedule (three hours by default,
-configurable between 5 minutes and 24 hours) and read Gmail's incremental
-history feed, so a manual or scheduled check surfaces fresh mail immediately
-without waiting for search-index updates. Only message metadata (sender,
-subject, short preview) is downloaded; bodies and attachments are never
-fetched. OAuth tokens are kept in the GNOME Keyring. Gmail access is read-only.
-Optional \fBpubsub_topic\fP and \fBpubsub_subscription\fP account settings
-enable inbox events after reauthorization with the additional Google Cloud
-Pub/Sub scope. Each account needs its own topic and dedicated pull subscription
-in the same project; if the subscription is omitted, \fB<topic-name>-sub\fP is
-used. While a listener is healthy, normal interval polling pauses and the
-background process renews the Gmail watch daily and runs a daily safety check.
-Foreign or malformed events are never acknowledged and return the account to
-normal polling. Listener failures, loss of the Pub/Sub grant, offline state,
-and suspend also resume normal polling.
+messages. A single headless daemon,
+.BR khatd ,
+owns Gmail polling, OAuth authorization, optional Google Cloud Pub/Sub push
+listeners, SQLite deduplication state, desktop notifications, and atomic
+configuration updates. The command-line frontend
+.RB ( khat )
+and the graphical Settings frontend
+.RB ( khat\-settings )
+are independently optional clients of
+.BR khatd .
 .PP
-Exactly one instance runs at a time. A later launch forwards the request to
-the running instance and exits.
-.SH OPTIONS
+Checks run on a quiet schedule (three hours by default, configurable between
+5 minutes and 24 hours) and read Gmail's incremental history feed. Only
+message metadata (sender, subject, short preview) is fetched; bodies and
+attachments are never downloaded. OAuth tokens are stored in the desktop
+Secret Service keyring (such as GNOME Keyring). Gmail access is read-only.
+Promotions, Social, Forums, Spam, and Trash are always excluded.
+.PP
+When invoked with no arguments,
+.B khat
+opens Settings if the GUI frontend is installed; in CLI-only installations it
+prints a short status and usage summary without starting
+.BR khatd .
+.SH COMMANDS
+Most commands accept \fB\-\-json\fP for compact, machine-readable output.
+Read-only commands never start \fBkhatd\fP when it is stopped.
+.SS Status and Checking
 .TP
-.BR \-s ", " \%\-\-settings
-Open the settings window. This is the default when no mode is given. Closing
-the window does not stop background checks; the window can be reopened with a
-later launch or from a notification.
+.B status [\-\-json]
+Show daemon state, \fBrun_in_background\fP and login autostart settings,
+monitoring state (active, paused, suspended, checking, idle), connectivity,
+sync timestamps, backoff count, Pub/Sub summary, notification settings, and
+configured accounts. Never starts \fBkhatd\fP.
 .TP
-.B \%\-\-close\-settings
-Close the Settings process and leave background checks running.
-If khat is stopped, this command exits without starting it.
+.B check [\-\-account \fIid|email\fP] [\-\-json]
+Request an immediate Gmail check for all enabled accounts or one account.
+Starts \fBkhatd\fP if it is not running. Returns exit code 7 if monitoring is
+paused or suspended, 6 if offline, or 5 if no authorized account is available.
+.SS Accounts
 .TP
-.BR \-b ", " \%\-\-background
-Run without a window. When started by hand the process detaches from the
-terminal: a readiness check confirms the daemon took over and the prompt
-returns with
-.BR "khat is running in the background (PID …)" .
-The systemd user unit runs
-.B khat \-\-background \-\-foreground
-instead (or set
-.BR \%\-\-foreground
-yourself to keep the process in the foreground terminal for debugging).
+.B account list [\-\-json]
+List configured accounts with status, authorization state, sync timestamps,
+seen-message count (when running), and Pub/Sub details. Read-only.
 .TP
-.BR \-c ", " \%\-\-check\-now
-Ask the already-running instance to check for new mail immediately and exit.
+.B account add [\-\-no\-open] [\-\-no\-wait] [\-\-json]
+Start a PKCE OAuth browser authorization flow to add a Gmail account. Use
+\fB\-\-no\-open\fP to print the authorization URL instead of launching a
+browser (with \fB\-\-json\fP, an \fB{"event":"url","url":"..."}\fP line is
+streamed immediately), and \fB\-\-no\-wait\fP to return immediately after
+starting. If browser launching fails, the loopback listener remains active
+for manual completion. Interrupting with Ctrl+C sends \fBaccount.cancel\fP
+and exits 130.
 .TP
-.BR \-e ", " \%\-\-exit
-Stop every khat process of the current user. The running instance is asked to
-quit through the regular shutdown sequence. Any process that cannot be reached through the single-instance socket is
-terminated. If the instance belongs to the systemd user unit, the unit shows
-as inactive afterwards and can be started again with
-.BR "systemctl \-\-user start khat" .
+.B account reauthorize \fIid|email\fP [\-\-no\-open] [\-\-no\-wait] [\-\-json]
+Reauthorize an existing account (for example after revocation or adding
+Pub/Sub).
 .TP
-.BR \-h ", " \%\-\-help
-Print a usage summary and exit.
+.B account cancel [\-\-json]
+Cancel an in-progress Google authorization flow.
 .TP
-.BR \-v ", " \%\-\-version
-Print the application version and exit.
-.SH KEYBOARD
+.B account remove \fIid|email\fP [\-\-yes] [\-\-json]
+Remove an account, revoke/delete its Secret Service token, and delete its
+local sync history. Waits for asynchronous revocation, Secret Service
+deletion, and SQLite cleanup to complete; prints a warning (or JSON
+\fBwarning\fP field) if remote revocation fails, and exits non-zero if local
+cleanup fails. Refuses to run non-interactively without \fB\-\-yes\fP.
+Returns exit code 7 while an authorization flow or removal is active.
 .TP
-.B Ctrl+Tab, Ctrl+Shift+Tab
-Move between Accounts, Notifications and Status in Settings.
+.B account enable \fIid|email\fP [\-\-json]
+.TQ
+.B account disable \fIid|email\fP [\-\-json]
+Enable or disable monitoring for a configured account.
 .TP
-.B Ctrl+Q, Ctrl+W
-Close Settings. Background mail checks continue. To stop both, use
-.BR "khat \-\-exit" .
+.B account rename \fIid|email\fP \fIdisplay\-name\fP [\-\-json]
+Set the display name shown in Settings and status output.
+.TP
+.B account pubsub status [\fIid|email\fP] [\-\-json]
+Show configured Google Cloud Pub/Sub topic, subscription, grant presence, and
+listener health.
+.TP
+.B account pubsub set \fIid|email\fP \-\-topic \fItopic\fP [\-\-subscription \fIsub\fP] [\-\-json]
+Configure per-account Pub/Sub topic and optional pull subscription. Each
+account requires its own dedicated topic and subscription in the same Google
+Cloud project; omitting \fB\-\-subscription\fP defaults to
+\fB<topic>\-sub\fP.
+.TP
+.B account pubsub clear \fIid|email\fP [\-\-json]
+Remove Pub/Sub configuration from an account and return it to interval polling.
+.SS Notifications
+.TP
+.B notify show [\-\-json]
+Display notification preferences and the always-excluded Gmail categories.
+.TP
+.B notify enable [\-\-json] | disable [\-\-json]
+Enable or disable desktop notifications.
+.TP
+.B notify preview on|off [\-\-json]
+Show or hide message snippets in desktop notifications.
+.TP
+.B notify updates on|off [\-\-json]
+Include or exclude Gmail's Updates category.
+.TP
+.B notify interval \fI5..1440\fP [\-\-json]
+Set the polling interval in minutes (between 5 and 1440).
+.TP
+.B notify test [\-\-json]
+Send a test desktop notification through the active notification server.
+.SS Configuration and OAuth
+.TP
+.B config show [\-\-json]
+Print \fIconfig.json\fP contents.
+.TP
+.B config get \fIkey\fP [\-\-json]
+Read one key (such as \fBrun_in_background\fP,
+\fBnotifications.poll_interval_minutes\fP, \fBnotifications.enabled\fP,
+\fBnotifications.show_preview\fP, or \fBnotifications.include_updates\fP).
+.TP
+.B config set \fIkey\fP \fIvalue\fP [\-\-json]
+Apply a validated partial update to a single configuration key.
+.TP
+.B config validate [\-\-json]
+Validate \fIconfig.json\fP and the OAuth client configuration (built-in or
+custom override). Never starts \fBkhatd\fP.
+.TP
+.B config path [\-\-json]
+Print paths to \fIconfig.json\fP, \fIoauth\-client.json\fP, \fIstate.db\fP,
+runtime directory, and IPC socket.
+.TP
+.B oauth status [\-\-json]
+Read-only diagnostics for the OAuth client source/validity and per-account
+authorization/Pub/Sub grant status. Tokens and secrets are never printed.
+.SS Service Lifecycle
+\fBrun_in_background\fP and \fBStart at login\fP (\fBkhat.service\fP) are
+independent preferences. Disabling \fBrun_in_background\fP stops \fBkhatd\fP
+cleanly (exit 0) when Settings closes; disabling \fBStart at login\fP only
+disables the systemd user unit at login.
+.TP
+.B service status [\-\-json]
+Alias for \fBkhat status\fP.
+.TP
+.B service start [\-\-json]
+Start \fBkhatd\fP (via \fBsystemctl \-\-user start khat.service\fP when enabled
+and matching the installed binary, otherwise detached).
+.TP
+.B service stop [\-\-json] | quit [\-\-json]
+Stop the owned systemd service if active, then stop the checker in the
+current runtime directory. An active unit owned by another installation
+returns exit code 7.
+.TP
+.B service restart [\-\-json]
+Restart the background daemon.
+.TP
+.B service pause [\-\-json] | resume [\-\-json]
+Pause or resume polling and Pub/Sub listeners without stopping \fBkhatd\fP.
+Pausing cancels in-flight syncs immediately and persists across token
+refresh, config changes, reconnect, and suspend/resume until explicitly resumed.
+.TP
+.B service background on|off [\-\-json]
+Set \fBrun_in_background\fP.
+.TP
+.B service autostart status|enable|disable [\-\-json]
+Query, enable, or disable \fBkhat.service\fP for login autostart.
+Refuses (exit code 7) to modify an existing \fBkhat.service\fP belonging to
+another installation prefix.
+.TP
+.B service logs [\-n \fIlines\fP] [\-f]
+Display or follow \fBjournalctl \-\-user \-u khat.service\fP.
+.SS Settings Window, Privacy, and Meta
+.TP
+.B settings open | close
+Open or close \fBkhat\-settings\fP. Opening returns exit code 8 in CLI-only
+installations. Closing never starts \fBkhatd\fP.
+.TP
+.B privacy [\-\-open] [\-\-json]
+Print the privacy summary and links to the privacy policy, terms, support,
+documentation, and Google permissions page. \fB\-\-open\fP opens the privacy
+policy with \fBxdg\-open\fP.
+.TP
+.B help [\fItopic\fP]
+Show general help or topic help (\fBaccount\fP, \fBnotify\fP, \fBconfig\fP,
+\fBservice\fP).
+.TP
+.B version [\-\-json]
+Print version, installed profile, and IPC protocol version.
+.SH LEGACY OPTIONS
+.TP
+.BR \-s ", " \-\-settings
+Open the Settings window (exit 8 if the GUI frontend is not installed).
+.TP
+.B \-\-close\-settings
+Close Settings without starting a daemon. If \fBrun_in_background\fP is
+disabled, closing Settings also stops the checker after account cleanup.
+.TP
+.BR \-b ", " \-\-background
+Start the detached \fBkhatd\fP daemon (or report the running PID).
+.TP
+.BR \-f ", " \-\-foreground
+With \fB\-\-background\fP: exec \fBkhatd \-\-foreground\fP.
+.TP
+.BR \-c ", " \-\-check\-now
+Request an immediate mail check.
+.TP
+.BR \-e ", " \-\-exit
+Stop the checker identified by the current runtime lock and executable path.
+Other runtime directories are left alone.
+.TP
+.BR \-h ", " \-\-help
+Show help and exit.
+.TP
+.BR \-v ", " \-\-version
+Show version and exit.
 .SH FILES
 .TP
 .I ~/.config/khat/config.json
-Accounts and notification settings (written atomically by the settings
-window).
+Accounts, notification preferences, and \fBrun_in_background\fP.
 .TP
-.I ~/.config/khat/oauth-client.json
-Google OAuth \fIdesktop client\fP credentials; mode 0600. See
-.UR https://github.com/kodejeet/khat
-.UE ,
-docs/google-oauth-setup.md, for how to obtain it.
+.I ~/.config/khat/oauth\-client.json
+Optional custom Google OAuth desktop client credentials (mode 0600).
 .TP
 .I ~/.local/share/khat/state.db
-SQLite state: seen message ids, per-account history cursor, timestamps. No
-message content is stored.
+SQLite state: seen message IDs, history cursors, and timestamps. No message
+content is stored.
 .TP
 .I ~/.local/share/systemd/user/khat.service
-The systemd user unit used for login autostart.
+Systemd user unit running \fBkhatd \-\-foreground\fP.
+.TP
+.I ~/.local/share/khat\-meta/profile
+Installed frontend profile metadata (\fBcli\fP, \fBgui\fP, or \fBboth\fP),
+kept separate from user data.
 .SH EXIT STATUS
-.B khat
-exits 1 when an option is refused or the single instance cannot be reached.
+.TP
+.B 0
+Success.
+.TP
+.B 1
+General error or command failed.
+.TP
+.B 2
+Invalid command-line usage or refused non-interactive confirmation.
+.TP
+.B 3
+Configuration or OAuth client validation error.
+.TP
+.B 4
+Daemon, systemd, or external tool unavailable.
+.TP
+.B 5
+Authorization required (no authorized accounts or OAuth flow failed).
+.TP
+.B 6
+Offline.
+.TP
+.B 7
+Busy (monitoring paused, session suspended, or authorization already active).
+.TP
+.B 8
+Requested frontend component is not installed (for example GUI in CLI-only).
+.TP
+.B 130
+Interrupted or cancelled by the user (Ctrl+C).
 .SH SEE ALSO
 .BR systemctl (1),
 .BR systemd.unit (5),
-.BR notify-send (1)
+.BR journalctl (1),
+.BR notify\-send (1)
 .PP
-Documentation, installation instructions, and the source code are available
-at \c
+Documentation and source code:
 .UR https://github.com/kodejeet/khat
 .UE .
-.\" The in-repository docs cover installation (docs/installation.md), the
-.\" Gmail API setup (docs/google-oauth-setup.md), and troubleshooting
-.\" (docs/operations.md); the man page archives the essentials.
 .SH LICENSE
 GNU General Public License version 3 or later (GPL-3.0-or-later).

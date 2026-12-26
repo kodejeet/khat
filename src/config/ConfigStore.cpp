@@ -116,6 +116,8 @@ bool appConfigFromJson(const QJsonObject &object, AppConfig *config, QStringList
         }
     }
 
+    readBool(object, QStringLiteral("run_in_background"), &parsed.runInBackground, &localErrors);
+
     localErrors += validateAppConfig(parsed);
     if (!localErrors.isEmpty()) {
         if (errors) {
@@ -155,6 +157,7 @@ QJsonObject appConfigToJson(const AppConfig &config)
     notifications.insert(QStringLiteral("include_updates"), config.notifications.includeUpdates);
     notifications.insert(QStringLiteral("show_preview"), config.notifications.showPreview);
     root.insert(QStringLiteral("notifications"), notifications);
+    root.insert(QStringLiteral("run_in_background"), config.runInBackground);
 
     return root;
 }

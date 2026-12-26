@@ -66,7 +66,7 @@ QPalette darkPalette();
 QString styleSheet();
 void applyCleanFont(QFont &font);
 
-enum class Symbol { Account, Bell, Activity, Add, Refresh, Trash, Lock, Mail, Clock, Check, Alert };
+enum class Symbol { Account, Bell, Activity, Add, Refresh, Trash, Lock, Mail, Clock, Check, Alert, Sliders, Edit, Pause, Play, Power };
 QIcon icon(Symbol symbol, QRgb color = muted);
 
 class SidebarFrame final : public QFrame

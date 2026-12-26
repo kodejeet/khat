@@ -264,29 +264,56 @@ bool OAuthManager::accessToken(const QString &accountId, QString *token) const
     return true;
 }
 
-bool OAuthManager::beginAddAccount()
+bool OAuthManager::beginAddAccount(bool openBrowser)
 {
     if (m_flow) {
         emit authorizationFailed(
             QStringLiteral("A Google authorization is already in progress."));
         return false;
     }
-    startAuthorization(QString());
+    startAuthorization(QString(), openBrowser);
     return m_flow != nullptr;
 }
 
-bool OAuthManager::beginReauthorizeAccount(const QString &accountId)
+bool OAuthManager::isAccountRemovalPending(const QString &accountId) const
+{
+    if (accountId.isEmpty()) {
+        return false;
+    }
+    if (m_removalLoadPending.contains(accountId) || m_removalDeletePending.contains(accountId)
+        || m_removeAfterSave.contains(accountId)) {
+        return true;
+    }
+    for (auto it = m_requests.constBegin(); it != m_requests.constEnd(); ++it) {
+        if (it.value().kind == RequestKind::Revocation && it.value().accountId == accountId) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool OAuthManager::consumeLocalDeleteFailure(const QString &accountId)
+{
+    return m_failedLocalDeletes.remove(accountId);
+}
+
+bool OAuthManager::beginReauthorizeAccount(const QString &accountId, bool openBrowser)
 {
     if (m_flow) {
         emit authorizationFailed(
             QStringLiteral("A Google authorization is already in progress."));
+        return false;
+    }
+    if (isAccountRemovalPending(accountId)) {
+        emit authorizationFailed(
+            QStringLiteral("Account removal is still in progress. Please try again."));
         return false;
     }
     if (!findAccountById(accountId)) {
         emit authorizationFailed(QStringLiteral("The account no longer exists."));
         return false;
     }
-    startAuthorization(accountId);
+    startAuthorization(accountId, openBrowser);
     return m_flow != nullptr;
 }
 
@@ -300,7 +327,7 @@ bool OAuthManager::hasPubSubGrant(const QString &accountId) const
     return it != m_tokens.cend() && it->scope.split(' ').contains(pubsubScope);
 }
 
-void OAuthManager::startAuthorization(const QString &reauthorizeAccountId)
+void OAuthManager::startAuthorization(const QString &reauthorizeAccountId, bool openBrowser)
 {
     QString configError;
     if (!ensureOAuthClientConfig(&configError)) {
@@ -355,17 +382,32 @@ void OAuthManager::startAuthorization(const QString &reauthorizeAccountId)
     emit authorizationStarted();
     emit authorizationBusyChanged(true);
     emit authorizationUrlReady(url);
-    if (!m_browserOpener(url)) {
-        failAuthorization(
-            QStringLiteral("Could not open the browser for Google authorization."));
+    if (openBrowser && !m_browserOpener(url)) {
+        // Keep the loopback listener alive so the user can open the printed or
+        // displayed authorization URL manually.
+        emit browserLaunchFailed(
+            url,
+            QStringLiteral("Could not open the browser automatically. "
+                           "Open the authorization URL manually to continue."));
     }
 }
 
 void OAuthManager::cancelAuthorization()
 {
-    if (m_flow) {
-        failAuthorization(QStringLiteral("Google authorization was cancelled."));
+    if (!m_flow) {
+        return;
     }
+    if (m_flow->phase == FlowPhase::SavingToken && !m_flow->accountId.isEmpty()
+        && m_saving.contains(m_flow->accountId)) {
+        if (m_flow->newAccount) {
+            // Remember the in-flight token so a late Secret Service save is
+            // revoked and deleted instead of leaving an orphan credential.
+            m_cancelledNewSaveTokens.insert(m_flow->accountId, m_flow->token);
+        } else {
+            m_cancelledExistingSaves.insert(m_flow->accountId);
+        }
+    }
+    failAuthorization(QStringLiteral("Google authorization was cancelled."));
 }
 
 void OAuthManager::handleLoopbackCallback(const QString &code, const QString &state)
@@ -542,8 +584,8 @@ void OAuthManager::handleProfileReady(const QString &emailAddress, qint64 histor
     }
 
     if (m_refreshingAccounts.contains(m_flow->accountId) || m_saving.contains(m_flow->accountId)
-        || m_removalDeletePending.contains(m_flow->accountId)) {
-        failAuthorization(QStringLiteral("Account update in progress. Please try again."));
+        || isAccountRemovalPending(m_flow->accountId)) {
+        failAuthorization(QStringLiteral("Account update or removal is still in progress. Please try again."));
         return;
     }
     m_saving.insert(m_flow->accountId);
@@ -663,7 +705,26 @@ void OAuthManager::handleTokenSaved(const QString &accountId, const QString &err
 {
     m_saving.remove(accountId);
     if (m_removeAfterSave.remove(accountId)) {
+        m_cancelledNewSaveTokens.remove(accountId);
+        m_cancelledExistingSaves.remove(accountId);
         m_store->remove(accountId);
+        return;
+    }
+    if (m_cancelledNewSaveTokens.contains(accountId)) {
+        const OAuthToken orphan = m_cancelledNewSaveTokens.take(accountId);
+        if (error.isEmpty()) {
+            // The save landed after cancel: revoke remotely and delete locally.
+            startCachedTokenRemoval(accountId, orphan);
+        }
+        return;
+    }
+    if (m_cancelledExistingSaves.remove(accountId)) {
+        if (error.isEmpty()) {
+            emit tokenStorageError(
+                accountId,
+                QStringLiteral("A cancelled reauthorization finished saving to the keyring. "
+                               "Reauthorize again if the account stops syncing."));
+        }
         return;
     }
     const bool authorizationSave = m_flow && m_flow->phase == FlowPhase::SavingToken
@@ -701,11 +762,14 @@ void OAuthManager::handleTokenRemoved(const QString &accountId, const QString &e
 
     QString warning = m_removalWarnings.take(accountId);
     if (!error.isEmpty()) {
+        m_failedLocalDeletes.insert(accountId);
         const QString deleteError =
             QStringLiteral("The local Secret Service token could not be deleted: %1")
                 .arg(safeError(error));
         warning = warning.isEmpty() ? deleteError
                                     : warning + QStringLiteral(" ") + deleteError;
+    } else {
+        m_failedLocalDeletes.remove(accountId);
     }
     m_tokens.remove(accountId);
     m_needsReauthorization.remove(accountId);
@@ -770,7 +834,8 @@ bool OAuthManager::refreshAccessToken(const QString &accountId)
     const auto *account = findAccountById(accountId);
     if (!account || !account->enabled || m_refreshingAccounts.contains(accountId))
         return false;
-    if (m_saving.contains(accountId) || (m_flow && m_flow->accountId == accountId)) {
+    if (m_saving.contains(accountId) || (m_flow && m_flow->accountId == accountId)
+        || isAccountRemovalPending(accountId)) {
         scheduleProactiveRefresh(accountId, kRefreshCooldownMs);
         return false;
     }
@@ -868,6 +933,9 @@ void OAuthManager::markReauthorizationRequired(const QString &accountId,
 
 void OAuthManager::removeAccountToken(const QString &accountId)
 {
+    if (isAccountRemovalPending(accountId)) {
+        return;
+    }
     stopProactiveRefresh(accountId);
     if (m_flow && m_flow->accountId == accountId) {
         failAuthorization(
@@ -950,6 +1018,7 @@ void OAuthManager::deleteStoredToken(const QString &accountId,
     m_needsReauthorization.remove(accountId);
     emit tokenCacheChanged();
     if (!m_store) {
+        m_failedLocalDeletes.insert(accountId);
         emit tokenRemoved(accountId, warning);
         return;
     }

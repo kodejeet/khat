@@ -32,7 +32,7 @@ void NotificationDispatcher::handleNewMessages(const QString &accountId,
 void NotificationDispatcher::processMessages(const QString &accountId,
                                              const QList<MessageSummary> &messages)
 {
-    if (!m_config.enabled || !m_service || !m_state) {
+    if (m_paused || !m_config.enabled || !m_service || !m_state) {
         return;
     }
 
@@ -94,8 +94,25 @@ void NotificationDispatcher::setConfig(const NotificationConfig &config)
     m_config = config;
 }
 
+void NotificationDispatcher::setPaused(bool paused)
+{
+    if (m_paused == paused) {
+        return;
+    }
+    m_paused = paused;
+    if (m_paused) {
+        // Cancel any pending retry timers so pausing guarantees no queued email
+        // previews are shown until monitoring is resumed.
+        m_pending.clear();
+        m_inFlight.clear();
+    }
+}
+
 void NotificationDispatcher::send(quint64 receipt)
 {
+    if (m_paused) {
+        return;
+    }
     auto it = m_pending.find(receipt);
     if (it == m_pending.end())
         return;
@@ -108,7 +125,7 @@ void NotificationDispatcher::send(quint64 receipt)
 
 void NotificationDispatcher::resolve(quint64 receipt, bool accepted, bool retryable)
 {
-    if (!m_pending.contains(receipt))
+    if (m_paused || !m_pending.contains(receipt))
         return;
     const auto pending = m_pending.value(receipt);
     const QString id = pending.content.messageId;

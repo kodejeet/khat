@@ -152,11 +152,12 @@ therefore neither acknowledged nor used as notification hints.
 
 ### Memory
 
-The resident process is `khat`. With Settings open, count the separate
-`khat-settings` process too. Compare PSS in `/proc/<pid>/smaps_rollup`
-under the same conditions. RSS counts shared libraries in full for each
-process. The [local benchmark](../tests/BENCHMARK.md) includes fake mail
-and a temporary database, so measure the installed daemon separately.
+The resident process is `khatd` (installed at `$PREFIX/libexec/khat/khatd`).
+With Settings open, count the separate `khat-settings` process too. Compare
+PSS in `/proc/<pid>/smaps_rollup` under the same conditions. RSS counts shared
+libraries in full for each process. The [local benchmark](../tests/BENCHMARK.md)
+includes fake mail and a temporary database, so measure the installed daemon
+separately.
 
 A sync stages candidate IDs in a temporary SQLite table and handles up to
 32 metadata records per batch. Between checks, timers and D-Bus events
@@ -196,12 +197,15 @@ store.
 
 ## Status and logs
 
-The **Status** tab shows the last successful synchronization, next scheduled
-check, online/offline state, and the last synchronization error. These values
-come from the scheduler and persisted account state and survive restarts.
+The [Status page](user-guide.md#status) shows the most recent successful
+sync, next check, connectivity, Pub/Sub, backoff failures and per-account
+schedules. Account history persists across restarts. Current connectivity
+and scheduling are recomputed when the checker starts.
 
-The accounts list shows per-account synchronization status and the persisted
-last error. Closing the settings window does not stop polling.
+Closing Settings leaves the checker running only when **Run in background**
+is on. **Start at login** controls a separate systemd preference. Use
+**Notifications → Send test** to isolate desktop delivery from Gmail sync.
+On **System**, **Copy** copies the command for following the user service log.
 
 For the systemd service:
 
@@ -418,6 +422,25 @@ application's runtime files.
   DND. The app deliberately uses normal urgency and never changes GNOME
   settings. Critical urgency is not used merely to bypass DND.
 
+## Try different profiles from a checkout
+
+Run `./test-local gui`, `./test-local cli` or `./test-local both` with Python 3
+as your desktop user. Each command runs the installer for that profile under
+`~/.local`, replacing the previous binaries. The CLI prints status and the GUI
+opens Settings. Accounts and settings carry over between installations.
+
+Run `./test-local reset` for a fresh start. It asks the active daemon to quit,
+waits for its profile lock and backs up the account configuration, optional
+OAuth client and SQLite history before clearing those files. Run a profile
+command again to start with defaults. Login settings, keyring tokens and
+Google grants stay in place. Use a separate test account for sign-in and
+revocation tests. Signing into the same address can replace its keyring token.
+
+Run `./test-local restore` for the latest backup or `./test-local restore CASE_ID`
+for an earlier one. Restore also backs up the current files and leaves khat
+stopped. Keep the backups in `${XDG_STATE_HOME:-~/.local/state}/khat-test-backups`
+private and remove them when you finish testing.
+
 ## Backup, reset, and privacy
 
 - Back up `config.json` and any optional `oauth-client.json` override as
@@ -447,3 +470,18 @@ application's runtime files.
 - [OAuth verification and public distribution](oauth-verification.md)
 - [Notifications and Do Not Disturb](notifications-and-dnd.md)
 - [Architecture and internals](architecture.md)
+
+## Refresh the Settings screenshots
+
+Build with `KHAT_BUILD_GUI=ON` and `BUILD_TESTING=ON`. From the source root,
+run the Settings test with a separate output directory.
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 KHAT_SCREENSHOT_DIR=build/screenshots \
+  ./build/tests/test-settings-window renderSettings
+```
+
+The test renders the real Qt widgets with fixed example addresses and times.
+It does not attach to a running checker. Inspect the five PNGs before replacing
+the matching files in `site/assets/screenshots`. The combined CI build also
+provides these files in the `settings-screenshots` artifact.

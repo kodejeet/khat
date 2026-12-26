@@ -1,45 +1,29 @@
 #include "app/SingleInstance.h"
 
+#include "ipc/IpcClient.h"
+
 #include <QByteArray>
 #include <QDir>
-#include <QElapsedTimer>
-#include <QEventLoop>
 #include <QFile>
-#include <QFileInfo>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
+#include <QPointer>
 #include <QTimer>
 
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <memory>
 #include <utility>
 
-namespace {
-constexpr int kMaxCommandBytes = 1024;
-constexpr int kMaxResponseBytes = 4096;
-constexpr int kReconnectDelayMs = 50;
-
-QString sanitizeMessage(const QString &message)
-{
-    QString clean = message;
-    clean.replace(QLatin1Char('\r'), QLatin1Char(' '));
-    clean.replace(QLatin1Char('\n'), QLatin1Char(' '));
-    if (clean.size() > 512) {
-        clean = clean.left(512);
-    }
-    return clean.trimmed();
-}
-} // namespace
-
 SingleInstance::SingleInstance(QString runtimeDir, QObject *parent)
     : QObject(parent)
     , m_runtimeDir(QDir::cleanPath(std::move(runtimeDir)))
-    , m_socketPath(m_runtimeDir + QStringLiteral("/instance.sock"))
+    , m_socketPath(Ipc::instanceSocketPath(m_runtimeDir))
 {
 }
 
@@ -50,8 +34,9 @@ SingleInstance::~SingleInstance()
         QLocalServer::removeServer(m_socketPath);
     }
     m_lock.reset();
-    if (m_profileFd >= 0)
+    if (m_profileFd >= 0) {
         ::close(m_profileFd);
+    }
 }
 
 bool SingleInstance::acquire(QString *error, const QString &stateDir)
@@ -84,10 +69,15 @@ bool SingleInstance::acquire(QString *error, const QString &stateDir)
         return false;
     }
     m_runtimeDir = absoluteRuntimeDir;
-    m_socketPath = m_runtimeDir + QStringLiteral("/instance.sock");
+    m_socketPath = Ipc::instanceSocketPath(m_runtimeDir);
+    if (!Ipc::isValidSocketPath(m_socketPath)) {
+        if (error) {
+            *error = QStringLiteral("The runtime socket path is too long.");
+        }
+        return false;
+    }
 
-    m_lock = std::make_unique<QLockFile>(
-        m_runtimeDir + QStringLiteral("/instance.lock"));
+    m_lock = std::make_unique<QLockFile>(m_runtimeDir + QStringLiteral("/instance.lock"));
     // A daemon can legitimately own this lock for the whole login session.
     m_lock->setStaleLockTime(0);
     if (!m_lock->tryLock(0)) {
@@ -107,17 +97,19 @@ bool SingleInstance::acquire(QString *error, const QString &stateDir)
     // different XDG_RUNTIME_DIR values. Keep an independent kernel lock on
     // the directory containing the mail state. No polling or stale lock file.
     if (!stateDir.isEmpty()) {
-        if (QDir().mkpath(stateDir))
+        if (QDir().mkpath(stateDir)) {
             m_profileFd = ::open(QFile::encodeName(stateDir).constData(),
                                  O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        }
         if (m_profileFd < 0 || ::flock(m_profileFd, LOCK_EX | LOCK_NB) != 0) {
             if (error) {
                 *error = m_profileFd >= 0 && errno == EWOULDBLOCK
                     ? QStringLiteral("Another khat instance owns this mail profile.")
                     : QStringLiteral("Cannot lock the khat state directory.");
             }
-            if (m_profileFd >= 0)
+            if (m_profileFd >= 0) {
                 ::close(m_profileFd);
+            }
             m_profileFd = -1;
             m_lock.reset();
             return false;
@@ -135,8 +127,9 @@ bool SingleInstance::acquire(QString *error, const QString &stateDir)
         }
         delete m_server;
         m_server = nullptr;
-        if (m_profileFd >= 0)
+        if (m_profileFd >= 0) {
             ::close(m_profileFd);
+        }
         m_profileFd = -1;
         m_lock.reset();
         return false;
@@ -156,145 +149,42 @@ void SingleInstance::setCommandHandler(CommandHandler handler)
     m_commandHandler = std::move(handler);
 }
 
+void SingleInstance::setJsonHandler(JsonHandler handler)
+{
+    m_jsonHandler = std::move(handler);
+}
+
+void SingleInstance::setStreamHandler(StreamHandler handler)
+{
+    m_streamHandler = std::move(handler);
+}
+
 bool SingleInstance::sendCommand(const QString &command, QString *response,
                                  QString *error, int timeoutMs)
 {
-    if (response) {
-        response->clear();
-    }
-    if (error) {
-        error->clear();
-    }
-    if (command.isEmpty() || command.size() > 128 || command.contains(QLatin1Char('\n'))
-        || command.contains(QLatin1Char('\r'))) {
-        if (error) {
-            *error = QStringLiteral("The instance command is invalid.");
-        }
+    Ipc::IpcClient client(m_socketPath);
+    return client.sendLegacyCommand(command, response, error, timeoutMs);
+}
+
+bool SingleInstance::verifyPeerUid(QLocalSocket *socket) const
+{
+#ifdef SO_PEERCRED
+    const qintptr descriptor = socket->socketDescriptor();
+    if (descriptor < 0) {
         return false;
     }
-
-    QLocalSocket socket;
-    QEventLoop loop;
-    QTimer deadline;
-    QTimer reconnect;
-    QByteArray buffer;
-    QElapsedTimer elapsed;
-    bool done = false;
-    bool success = false;
-    QString responseText;
-    QString errorText;
-
-    timeoutMs = qBound(100, timeoutMs, 30000);
-    deadline.setSingleShot(true);
-    reconnect.setSingleShot(true);
-    elapsed.start();
-
-    auto finish = [&](bool ok, const QString &text) {
-        if (done) {
-            return;
-        }
-        done = true;
-        success = ok;
-        if (ok) {
-            responseText = text;
-        } else {
-            errorText = text;
-        }
-        loop.quit();
-    };
-
-    auto attempt = [&] {
-        if (done) {
-            return;
-        }
-        if (elapsed.elapsed() >= timeoutMs) {
-            finish(false, QStringLiteral("Timed out waiting for the khat instance."));
-            return;
-        }
-        socket.abort();
-        buffer.clear();
-        socket.connectToServer(m_socketPath);
-    };
-
-    connect(&socket, &QLocalSocket::connected, &loop, [&] {
-        reconnect.stop();
-        socket.write(command.toUtf8() + '\n');
-        socket.flush();
-    });
-
-    connect(&socket, &QLocalSocket::readyRead, &loop, [&] {
-        buffer.append(socket.readAll());
-        if (buffer.size() > kMaxResponseBytes) {
-            finish(false, QStringLiteral("The khat instance response was too large."));
-            return;
-        }
-        const int newline = buffer.indexOf('\n');
-        if (newline < 0) {
-            return;
-        }
-
-        QByteArray line = buffer.left(newline);
-        if (line.endsWith('\r')) {
-            line.chop(1);
-        }
-        const QString text = QString::fromUtf8(line).trimmed();
-        if (text == QStringLiteral("ok")) {
-            finish(true, QString());
-        } else if (text.startsWith(QStringLiteral("ok "))) {
-            finish(true, text.mid(3));
-        } else if (text == QStringLiteral("error")) {
-            finish(false, QStringLiteral("The khat instance rejected the command."));
-        } else if (text.startsWith(QStringLiteral("error "))) {
-            finish(false, text.mid(6));
-        } else {
-            finish(false, QStringLiteral("The khat instance sent an invalid response."));
-        }
-    });
-
-    connect(&socket, &QLocalSocket::errorOccurred, &loop,
-            [&](QLocalSocket::LocalSocketError socketError) {
-                if (done) {
-                    return;
-                }
-                const bool retryable = socketError == QLocalSocket::ConnectionRefusedError
-                    || socketError == QLocalSocket::ServerNotFoundError;
-                if (retryable && elapsed.elapsed() + kReconnectDelayMs < timeoutMs) {
-                    reconnect.start(kReconnectDelayMs);
-                    return;
-                }
-                if (socketError == QLocalSocket::PeerClosedError && buffer.isEmpty()) {
-                    finish(false,
-                           QStringLiteral("The khat instance closed the connection "
-                                          "without a response."));
-                    return;
-                }
-                finish(false, QStringLiteral("Cannot contact the khat instance: %1")
-                                  .arg(socket.errorString()));
-            });
-
-    connect(&reconnect, &QTimer::timeout, &loop, attempt);
-    connect(&deadline, &QTimer::timeout, &loop, [&] {
-        finish(false, QStringLiteral("Timed out waiting for the khat instance."));
-    });
-
-    deadline.start(timeoutMs);
-    attempt();
-    // A local socket error can be emitted synchronously. Entering exec()
-    // after finish() has already called quit() would park the CLI forever.
-    if (!done)
-        loop.exec();
-
-    deadline.stop();
-    reconnect.stop();
-    socket.abort();
-
-    if (response) {
-        *response = responseText;
+    ucred credentials{};
+    socklen_t length = sizeof(credentials);
+    if (::getsockopt(static_cast<int>(descriptor), SOL_SOCKET, SO_PEERCRED,
+                     &credentials, &length)
+        != 0) {
+        return false;
     }
-    if (!success && error) {
-        *error = errorText;
-    }
-    return success;
+    return credentials.uid == ::geteuid();
+#else
+    Q_UNUSED(socket)
+    return true;
+#endif
 }
 
 void SingleInstance::handleNewConnection()
@@ -303,31 +193,78 @@ void SingleInstance::handleNewConnection()
         return;
     }
     while (QLocalSocket *socket = m_server->nextPendingConnection()) {
+        if (m_activeClients >= Ipc::kMaxConcurrentClients || !verifyPeerUid(socket)) {
+            socket->abort();
+            socket->deleteLater();
+            continue;
+        }
+        ++m_activeClients;
         auto buffer = std::make_shared<QByteArray>();
-        connect(socket, &QLocalSocket::disconnected, this,
-                [socket] { socket->deleteLater(); });
-        connect(socket, &QLocalSocket::readyRead, this, [this, socket, buffer] {
-            if (socket->property("commandHandled").toBool()) {
+        auto slotReleased = std::make_shared<bool>(false);
+        const QPointer<SingleInstance> safeSelf(this);
+        auto releaseSlot = [safeSelf, slotReleased] {
+            if (*slotReleased) {
                 return;
             }
-            buffer->append(socket->readAll());
-            if (buffer->size() > kMaxCommandBytes + 2) {
-                socket->setProperty("commandHandled", true);
-                handleCommand(socket, QByteArray());
-                return;
+            *slotReleased = true;
+            if (safeSelf && safeSelf->m_activeClients > 0) {
+                --safeSelf->m_activeClients;
             }
-
-            const int newline = buffer->indexOf('\n');
-            if (newline < 0) {
-                return;
+        };
+        auto *idleTimer = new QTimer(socket);
+        idleTimer->setSingleShot(true);
+        idleTimer->start(Ipc::kClientIdleTimeoutMs);
+        connect(idleTimer, &QTimer::timeout, socket, [socket] {
+            if (!socket->property("commandHandled").toBool()) {
+                socket->abort();
             }
-            QByteArray line = buffer->left(newline);
-            if (line.endsWith('\r')) {
-                line.chop(1);
-            }
-            socket->setProperty("commandHandled", true);
-            handleCommand(socket, line);
         });
+        // Context is `socket` (not `this`) so handing a stream socket off via
+        // socket->disconnect(this, ...) preserves slot accounting until close.
+        connect(socket, &QLocalSocket::disconnected, socket, releaseSlot);
+        connect(socket, &QObject::destroyed, socket, releaseSlot);
+        connect(socket, &QLocalSocket::disconnected, this, [socket] {
+            socket->deleteLater();
+        });
+        connect(socket, &QLocalSocket::readyRead, this,
+                [this, socket, buffer, idleTimer] {
+                    if (socket->property("commandHandled").toBool()) {
+                        return;
+                    }
+                    buffer->append(socket->readAll());
+                    if (buffer->size() > Ipc::kMaxCliRequestBytes + 2) {
+                        idleTimer->stop();
+                        socket->setProperty("commandHandled", true);
+                        const bool looksJson = buffer->trimmed().startsWith('{');
+                        if (looksJson) {
+                            const QByteArray reply = Ipc::encodeIpcReply(
+                                0, false, static_cast<int>(Ipc::ExitCode::Usage), {}, {},
+                                QStringLiteral("IPC request exceeded the size limit."));
+                            socket->write(reply);
+                            socket->flush();
+                            socket->disconnectFromServer();
+                        } else {
+                            handleCommand(socket, QByteArray());
+                        }
+                        return;
+                    }
+
+                    const int newline = buffer->indexOf('\n');
+                    if (newline < 0) {
+                        return;
+                    }
+                    idleTimer->stop();
+                    QByteArray line = buffer->left(newline);
+                    if (line.endsWith('\r')) {
+                        line.chop(1);
+                    }
+                    socket->setProperty("commandHandled", true);
+                    if (line.trimmed().startsWith('{')) {
+                        handleJsonLine(socket, line);
+                    } else {
+                        handleCommand(socket, line);
+                    }
+                });
     }
 }
 
@@ -349,7 +286,7 @@ void SingleInstance::handleCommand(QLocalSocket *socket, const QByteArray &line)
     }
 
     QByteArray response = accepted ? QByteArrayLiteral("ok") : QByteArrayLiteral("error");
-    const QString clean = sanitizeMessage(message);
+    const QString clean = Ipc::sanitizeLineText(message, 512);
     if (!clean.isEmpty()) {
         response += ' ';
         response += clean.toUtf8();
@@ -357,6 +294,80 @@ void SingleInstance::handleCommand(QLocalSocket *socket, const QByteArray &line)
     response += '\n';
 
     socket->write(response);
+    socket->flush();
+    socket->disconnectFromServer();
+}
+
+void SingleInstance::handleJsonLine(QLocalSocket *socket, const QByteArray &line)
+{
+    Ipc::IpcRequest request;
+    QString parseError;
+    if (!Ipc::decodeIpcRequest(line, &request, &parseError)) {
+        socket->write(Ipc::encodeIpcReply(
+            0, false, static_cast<int>(Ipc::ExitCode::Usage), {}, {}, parseError));
+        socket->flush();
+        socket->disconnectFromServer();
+        return;
+    }
+
+    if (m_streamHandler) {
+        QString streamError;
+        // Disconnect framing handler before handing socket off so the stream
+        // owner receives subsequent lines cleanly without double handling.
+        const bool isStream = m_streamHandler(socket, request, &streamError);
+        if (isStream) {
+            socket->disconnect(this, nullptr, nullptr, nullptr);
+            // Active-client slot stays held until the streaming socket closes or
+            // is destroyed (tracked by the socket-context releaseSlot handler).
+            return;
+        }
+        if (!streamError.isEmpty()) {
+            socket->write(Ipc::encodeIpcReply(
+                request.id, false, static_cast<int>(Ipc::ExitCode::Error), {}, {},
+                Ipc::sanitizeLineText(streamError, 512)));
+            socket->flush();
+            socket->disconnectFromServer();
+            return;
+        }
+    }
+
+    if (!m_jsonHandler) {
+        socket->write(Ipc::encodeIpcReply(
+            request.id, false, static_cast<int>(Ipc::ExitCode::Unavailable), {}, {},
+            QStringLiteral("The notifier is still starting.")));
+        socket->flush();
+        socket->disconnectFromServer();
+        return;
+    }
+
+    QJsonObject data;
+    QString message;
+    QString error;
+    int code = static_cast<int>(Ipc::ExitCode::Ok);
+    const bool ok = m_jsonHandler(request, &data, &message, &error, &code);
+    if (!ok && code == static_cast<int>(Ipc::ExitCode::Ok)) {
+        code = static_cast<int>(Ipc::ExitCode::Error);
+    }
+    if (!ok && error.isEmpty()) {
+        error = QStringLiteral("The command failed.");
+    }
+    const QByteArray reply = Ipc::encodeIpcReply(
+        request.id, ok, code, data, Ipc::sanitizeLineText(message, 1024),
+        Ipc::sanitizeLineText(error, 1024));
+    const bool largeReadCmd = request.cmd == QStringLiteral("status.get")
+        || request.cmd == QStringLiteral("account.list")
+        || request.cmd == QStringLiteral("service.status")
+        || request.cmd == QStringLiteral("config.get")
+        || request.cmd == QStringLiteral("oauth.status");
+    const int maxBytes = largeReadCmd ? Ipc::kMaxCliStatusResponseBytes
+                                      : Ipc::kMaxCliResponseBytes;
+    if (reply.size() > maxBytes) {
+        socket->write(Ipc::encodeIpcReply(
+            request.id, false, static_cast<int>(Ipc::ExitCode::Error), {}, {},
+            QStringLiteral("The daemon response exceeded the size limit.")));
+    } else {
+        socket->write(reply);
+    }
     socket->flush();
     socket->disconnectFromServer();
 }

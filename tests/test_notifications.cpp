@@ -125,6 +125,7 @@ private slots:
     void dispatcherDeduplicatesAndHonorsConfig();
     void dispatcherWithSyncService();
     void asynchronousReceipt();
+    void pausingCancelsQueuedRetryTimers();
 };
 
 void TestNotifications::contentFormatting()
@@ -390,6 +391,44 @@ void TestNotifications::asynchronousReceipt()
     QCOMPARE(delivered.size(), 1);
     QVERIFY(db.messageWasNotified("a", "m", &notified));
     QVERIFY(notified);
+}
+
+void TestNotifications::pausingCancelsQueuedRetryTimers()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    StateDatabase db(dir.filePath("state.db"));
+    QVERIFY(db.open());
+    seedBaseline(db, "a", "a@example.com");
+    const auto message = makeMessage("m-pause", "sender", "subject", "secret preview");
+    record(db, "a", message);
+
+    FakeNotificationBackend backend;
+    backend.async = true;
+    NotificationService service(&backend);
+    NotificationDispatcher dispatcher(nullptr, &service, &db);
+    dispatcher.processMessages("a", {message});
+    QCOMPARE(backend.sent.size(), 1);
+
+    // Queue retry timer (2000 ms), then immediately pause monitoring.
+    emit backend.resolved(backend.sent.first().receipt, false, true);
+    dispatcher.setPaused(true);
+    QVERIFY(dispatcher.isPaused());
+
+    // Any messages arriving while paused must not be displayed.
+    const auto second = makeMessage("m-pause-2", "sender", "subject2", "secret2");
+    record(db, "a", second);
+    dispatcher.processMessages("a", {second});
+
+    QTest::qWait(2300);
+    QCOMPARE(backend.sent.size(), 1);
+
+    // Resuming does not replay the cancelled retry; new messages work normally.
+    dispatcher.setPaused(false);
+    QTest::qWait(100);
+    QCOMPARE(backend.sent.size(), 1);
+    dispatcher.processMessages("a", {second});
+    QCOMPARE(backend.sent.size(), 2);
 }
 
 void TestNotifications::dispatcherWithSyncService()

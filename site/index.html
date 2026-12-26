@@ -10,9 +10,9 @@
   <meta name="theme-color" content="#161514">
   <meta property="og:title" content="khat — Gmail notifications for GNOME">
   <meta property="og:description" content="Get Gmail alerts on your desktop without keeping a browser tab open.">
-  <meta property="og:image" content="https://kodejeet.github.io/khat/assets/screenshots/khat-settings-accounts.png?v=0.1.32-1">
+  <meta property="og:image" content="https://kodejeet.github.io/khat/assets/screenshots/khat-settings-accounts.png?v=modular-1">
   <link rel="icon" type="image/png" href="assets/favicon.png">
-  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -23,6 +23,7 @@
         <ul>
           <li><a href="#features">Features</a></li>
           <li><a href="#install">Install</a></li>
+          <li class="manual-link"><a href="guide.html">User guide</a></li>
           <li><a href="privacy.html">Privacy</a></li>
           <li><a href="support.html">Support</a></li>
           <li><a class="github" href="https://github.com/kodejeet/khat">
@@ -42,7 +43,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg>
         </a>
         <h1 id="title">Gmail alerts<br>for <em>GNOME.</em></h1>
-        <p class="lead">Close the Gmail tab. khat shows the sender, subject and a short preview on your desktop. Click an alert to open the message.</p>
+        <p class="lead">See who wrote, read a short preview and open the right message in one click. Your Gmail tabs can stay closed.</p>
         <div class="actions">
           <button type="button" class="primary" data-copy hidden>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 6 6 6-6 6m9 0h7"/></svg>
@@ -63,17 +64,23 @@
         <label for="notifications"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 6-3 6-3 8h18c0-2-3-2-3-8m-8 11a2.5 2.5 0 0 0 4 0"/></svg>Notifications</label>
         <input class="sr-only" type="radio" name="preview" id="status">
         <label for="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Status</label>
+        <input class="sr-only" type="radio" name="preview" id="system">
+        <label for="system"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h10m6 0h2"/><circle cx="9" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></svg>System</label>
         <div class="shots">
-          <a class="accounts" href="assets/screenshots/khat-settings-accounts.png?v=0.1.32-1">
-            <img src="assets/screenshots/khat-settings-accounts.png?v=0.1.32-1" alt="Accounts with a sample Gmail address. Open full size." width="950" height="600" fetchpriority="high">
+          <a class="accounts" href="assets/screenshots/khat-settings-accounts.png?v=modular-1">
+            <img src="assets/screenshots/khat-settings-accounts.png?v=modular-1" alt="Accounts with per-inbox controls and a disabled inbox. Open full size." width="1880" height="1320" fetchpriority="high">
           </a>
-          <a class="notifications" href="assets/screenshots/khat-settings-notifications.png?v=0.1.32-1">
-            <img src="assets/screenshots/khat-settings-notifications.png?v=0.1.32-1" alt="Notifications with preview controls and a 10-minute check interval. Open full size." width="950" height="600">
+          <a class="notifications" href="assets/screenshots/khat-settings-notifications.png?v=modular-1">
+            <img src="assets/screenshots/khat-settings-notifications.png?v=modular-1" alt="Notifications with preview controls, a 30-minute interval and a test alert. Open full size." width="1880" height="1320">
           </a>
-          <a class="status" href="assets/screenshots/khat-settings-status.png?v=0.1.32-1">
-            <img src="assets/screenshots/khat-settings-status.png?v=0.1.32-1" alt="Status with the last sync, next check and Check now button. Open full size." width="950" height="600">
+          <a class="status" href="assets/screenshots/khat-settings-status.png?v=modular-1">
+            <img src="assets/screenshots/khat-settings-status.png?v=modular-1" alt="Status with per-account schedules and Pub/Sub health. Open full size." width="1880" height="1320">
+          </a>
+          <a class="system" href="assets/screenshots/khat-settings-system.png?v=modular-1">
+            <img src="assets/screenshots/khat-settings-system.png?v=modular-1" alt="System with background, login, pause and quit controls. Open full size." width="1880" height="1320">
           </a>
         </div>
+        <p class="preview-note">Modular preview · <a href="guide.html#accounts">Explore the controls</a></p>
       </fieldset>
     </section>
 
@@ -81,12 +88,12 @@
       <article>
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4.5" width="20" height="15" rx="3"/><path d="m3 7 7.8 5.7a2 2 0 0 0 2.4 0L21 7"/></svg>
         <h2>Multiple inboxes</h2>
-        <p>Connect work and personal Gmail accounts. Add or remove each one independently.</p>
+        <p>Connect work and personal accounts. Check one inbox, disable another or see when each one last synced.</p>
       </article>
       <article>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h10m6 0h2"/><circle cx="9" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></svg>
         <h2>Alerts on your terms</h2>
-        <p>Hide message previews, include the Updates tab or change how often khat checks Gmail.</p>
+        <p>Hide snippets, choose a check interval and send a test alert. Pause monitoring when you need quiet.</p>
       </article>
       <article>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3 8 8 11 5-3 8-6 8-11V5zM8.5 12l2.4 2.4 4.7-5"/></svg>
@@ -98,7 +105,8 @@
     <section id="install" class="setup wrap" aria-labelledby="installation">
       <div>
         <h2 id="installation">Install khat</h2>
-        <p>Run this command in a terminal to install or update the latest stable release. The installer builds khat in your user account and starts the systemd user service.</p>
+        <p>This command installs the latest stable release in your user account. The v0.1.32 release predates the modular preview shown above.</p>
+        <p>Want the new Settings pages? Use the <a href="https://github.com/kodejeet/khat/blob/feat/modular-frontends/docs/installation.md#3-install-for-the-current-user">modular branch installer</a> to choose GUI only, CLI only or both.</p>
         <p class="references"><a href="https://github.com/kodejeet/khat/blob/main/site/install">Review the script ↗</a>
           <a href="https://github.com/kodejeet/khat/blob/main/docs/installation.md">Installation docs ↗</a></p>
       </div>
@@ -110,12 +118,15 @@
             <span>Copy</span>
           </button>
         </div>
-        <p id="requirements">You’ll need Linux with GNOME, CMake 3.21+, a C++20 compiler and Qt 6.5 or newer. On Ubuntu 26.04 LTS, install the prerequisites first with <code>sudo apt install build-essential cmake qt6-base-dev</code>.</p>
+        <p id="requirements">You’ll need Linux with GNOME, CMake 3.21+, a C++20 compiler and Qt 6.5 or newer. On Ubuntu 26.04 LTS, install the prerequisites first with <code>sudo apt install build-essential cmake qt6-base-dev libqt6sql6-sqlite xdg-utils</code>.</p>
       </div>
     </section>
 
     <section id="how-it-works" class="setup wrap" aria-labelledby="how-title">
-      <h2 id="how-title">Using khat</h2>
+      <div>
+        <h2 id="how-title">Using khat</h2>
+        <p><a href="guide.html">Read the illustrated user guide →</a></p>
+      </div>
       <div class="answers">
         <details open>
           <summary>How do I connect Gmail?</summary>
@@ -126,6 +137,10 @@
           <summary>When will I get alerts?</summary>
           <p>The first sync skips existing mail. After that, khat checks for new messages every three hours by default. Choose an interval from five minutes to 24 hours, or use <strong>Status → Check now</strong> at any time.</p>
           <p>For event-driven checks, you can set up <a href="https://github.com/kodejeet/khat/blob/main/docs/google-oauth-setup.md#optional-inbox-events">optional inbox events</a> with a private Google Cloud Pub/Sub subscription.</p>
+        </details>
+        <details>
+          <summary>Can I close Settings and keep receiving mail?</summary>
+          <p>In the modular build, turn on <strong>System → Run in background</strong>. Use <strong>Start at login</strong> to launch the checker with your desktop. <a href="guide.html#system">See how the controls work</a>.</p>
         </details>
         <details>
           <summary>What stays on my computer?</summary>
@@ -144,6 +159,7 @@
     <div class="wrap footer-inner">
       <p>© 2026 khat contributors · GPL-3.0-or-later</p>
       <div class="footer-links">
+        <a href="guide.html">User guide</a>
         <a href="privacy.html">Privacy</a>
         <a href="terms.html">Terms</a>
         <a href="support.html">Support</a>

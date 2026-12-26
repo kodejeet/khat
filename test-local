@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Install and launch Khat, or back up and reset/restore its local files.
-On older checkouts all modes install the full app. CLI starts the background
-checker, GUI opens Settings, and both does both.
-"""
+"""Install and launch a local Khat profile, or reset and restore its local files."""
 import argparse
 import fcntl
 import os
@@ -23,18 +20,9 @@ def xdg(variable, default):
 
 def activate(profile):
     root = Path(__file__).resolve().parent
-    binaries = Path.home() / ".local/bin"
-    cli = binaries / "khat"
-    if "KHAT_BUILD_CLI" not in (root / "CMakeLists.txt").read_text():
-        print("This checkout always installs the full app. Selecting launch mode only.", flush=True)
-        subprocess.run(["bash", root / "install.sh"], cwd=root, check=True)
-        if profile != "gui":
-            subprocess.run([cli, "--background"], check=True)
-        if profile != "cli":
-            subprocess.run([cli, "--settings"], check=True)
-        return
     subprocess.run(["bash", root / "install.sh", "--non-interactive", "--" + profile],
                    cwd=root, check=True)
+    binaries = Path.home() / ".local/bin"
     if profile == "gui":
         # GUI-only installations start the daemon themselves.
         window = subprocess.Popen([binaries / "khat-settings"], start_new_session=True)
@@ -42,6 +30,7 @@ def activate(profile):
             raise SystemExit(window.wait(timeout=1))
         except subprocess.TimeoutExpired:
             return
+    cli = binaries / "khat"
     subprocess.run([cli, "service", "start"], check=True)
     subprocess.run([cli, "status"], check=True)
     if profile == "both":

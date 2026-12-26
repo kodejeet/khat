@@ -35,13 +35,12 @@ contacts Gmail.
 ### Test a local installation
 
 Run one launch command from the repository root with Python 3, without sudo.
-On `main`, each command installs the full app under `~/.local` and selects
-what to launch. On `feat/modular-frontends`, it also selects which frontends
-to install.
+Each launch command installs the selected frontends and the shared daemon
+under `~/.local`, replacing the previous installation.
 
 ```sh
 ./test-local gui      # GUI only
-./test-local cli      # CLI only (background checker on main)
+./test-local cli      # CLI only
 ./test-local both     # GUI + CLI
 
 ./test-local reset    # Back up and clear local user data

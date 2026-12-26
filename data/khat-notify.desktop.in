@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=khat
+Comment=Native notifications for new Gmail inbox messages
+Exec=@KHAT_DESKTOP_CLI_EXEC@ --check-now
+TryExec=@KHAT_DESKTOP_CLI_TRYEXEC@
+Icon=khat
+NoDisplay=true
+Terminal=false
+X-GNOME-UsesNotifications=true

@@ -8,7 +8,7 @@
   <link rel="canonical" href="https://kodejeet.github.io/khat/support.html">
   <meta name="theme-color" content="#161514">
   <link rel="icon" type="image/png" href="assets/favicon.png">
-  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -19,6 +19,7 @@
         <ul>
           <li><a href="index.html#features">Features</a></li>
           <li><a href="index.html#install">Install</a></li>
+          <li class="manual-link"><a href="guide.html">User guide</a></li>
           <li><a href="privacy.html">Privacy</a></li>
           <li><a href="support.html" aria-current="page">Support</a></li>
           <li><a class="github" href="https://github.com/kodejeet/khat">
@@ -34,16 +35,13 @@
     <h1>Support</h1>
     <p class="lead">Get khat running, fix common issues, and find the right place to report a problem.</p>
 
+    <p><a href="guide.html">Follow the illustrated Settings guide →</a></p>
     <h2>Install or update</h2>
     <pre><code>curl -fsSL https://kodejeet.github.io/khat/install | bash</code></pre>
-    <p>The installer builds a stable release from source for your user and installs into <code>~/.local</code>. It requires a C++20 compiler, CMake, and Qt 6.5 or newer (for example on Ubuntu 24.10 or later, tested on 26.04 LTS: <code>sudo apt install build-essential cmake qt6-base-dev</code>). Run the same command again to update. Existing accounts and sync state are preserved.</p>
+    <p>The stable installer builds khat under <code>~/.local</code>. For CLI only, GUI only or both, use the <a href="https://github.com/kodejeet/khat/blob/feat/modular-frontends/docs/installation.md">modular checkout</a> and run <code>./install.sh</code> there. A later run keeps your profile unless you choose a different one.</p>
 
     <h2>Connect Gmail</h2>
-    <ol>
-      <li>Run <code>~/.local/bin/khat --settings</code>, or open <strong>khat</strong> from your desktop applications.</li>
-      <li>Choose <strong>Accounts → Add Account...</strong> and complete Google's consent screen in your browser.</li>
-      <li>Return to Settings and choose <strong>Status → Check now</strong> if you want an immediate check.</li>
-    </ol>
+    <p>Open <strong>khat</strong> from Applications or run <code>~/.local/bin/khat-settings</code> with the modular GUI. Choose <strong>Accounts → Add Account…</strong> and finish signing in through your browser. With the CLI, use <code>khat account add</code>. The first sync records existing messages silently.</p>
     <p>Starting with v0.1.3, khat includes a Desktop OAuth client. You can sign in without creating a Google Cloud project. Existing custom clients at <code>~/.config/khat/oauth-client.json</code> still work.</p>
 
     <h2>Frequently asked questions</h2>
@@ -55,6 +53,7 @@
 
     <h3>Notifications are not appearing</h3>
     <ul>
+      <li>Use <strong>Notifications → Send test</strong> or <code>khat notify test</code> in the modular build. If the test arrives, check the receiving account and its filters.</li>
       <li>Check <strong>Settings → Status</strong> for the last sync time, connection state, and last error.</li>
       <li>Confirm desktop notifications are enabled in khat under Settings → Notifications and in GNOME Settings.</li>
       <li>Check the user service with <code>systemctl --user status khat.service</code> and logs with <code>journalctl --user -u khat.service -b --no-pager</code>.</li>
@@ -62,12 +61,10 @@
     </ul>
 
     <h3>How do I restart or stop khat?</h3>
-    <pre><code>systemctl --user restart khat.service
-khat --check-now
-khat --exit</code></pre>
+    <p>With the modular GUI, choose <strong>System → Quit khat</strong>. Reopen Settings to start again. From the CLI use <code>khat service restart</code> or <code>khat service stop</code>. If systemd manages khat, you can also run <code>systemctl --user restart khat.service</code>.</p>
 
     <h3>How do I uninstall khat?</h3>
-    <p>Stop the service and run the <a href="https://github.com/kodejeet/khat/blob/main/uninstall.sh">uninstall script</a>. A plain uninstall preserves your account configuration; use <code>--purge</code> to also remove local configuration and sync state. To revoke khat's Google access immediately, visit <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</p>
+    <p>To disconnect Gmail, remove your accounts and wait for cleanup. Then run the <a href="https://github.com/kodejeet/khat/blob/main/uninstall.sh">uninstall script</a>. A plain uninstall preserves your account configuration; use <code>--purge</code> to also remove local configuration and sync state. To revoke khat's Google access immediately, visit <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</p>
 
     <h2>Contact and issue reporting</h2>
     <ul>
@@ -81,6 +78,7 @@ khat --exit</code></pre>
     <div class="wrap footer-inner">
       <p>© 2026 khat contributors · GPL-3.0-or-later</p>
       <div class="footer-links">
+        <a href="guide.html">User guide</a>
         <a href="privacy.html">Privacy</a>
         <a href="terms.html">Terms</a>
         <a href="support.html" aria-current="page">Support</a>

@@ -10,8 +10,8 @@ Verified on Ubuntu 26.04.1 LTS with GNOME Shell 50.1 on 2026-10-26.
 - Each notification shows the sender (display name when the `From` header has
   one), the subject, an optional Gmail snippet, and the account email only when
   more than one account exists.
-- The snippet is collapsed to one line and truncated to 180 UTF-16 code units;
-  the subject is limited to 200 and the sender to 120. An ellipsis marks
+- The snippet is collapsed to one line and truncated to 160 UTF-16 code units;
+  the subject is limited to 120 and the sender to 120. An ellipsis marks
   truncation.
 - Message text is HTML-escaped because GNOME treats the notification body as
   Pango markup. Only the Gmail `snippet` field is fetched, never the full body.
