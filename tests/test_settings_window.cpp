@@ -27,6 +27,7 @@ class TestSettingsWindow : public QObject
 
 private slots:
     void darkNavigationAndControls();
+    void repeatedSnapshotsAndRejectedEdits();
     void accountListTransitions();
     void removalDialogCancelsByDefault();
     void notificationsPersist();
@@ -127,6 +128,55 @@ void TestSettingsWindow::darkNavigationAndControls()
     QVERIFY(!check->isEnabled());
     QTest::keyClick(&window, Qt::Key_Backtab, Qt::ControlModifier | Qt::ShiftModifier);
     QCOMPARE(pages->currentIndex(), 1);
+}
+
+void TestSettingsWindow::repeatedSnapshotsAndRejectedEdits()
+{
+    SettingsWindow window;
+    auto config = defaultAppConfig();
+    config.accounts = {AccountConfig{"a", "a@example.com", "Alex"},
+                       AccountConfig{"b", "b@example.com", "Sam"}};
+    QJsonObject snapshot{{"version", 1}, {"config", appConfigToJson(config)},
+                         {"running", true}, {"online", true}, {"connection", "Online"},
+                         {"push", "Listening"}};
+    QVERIFY(window.applySnapshot(snapshot));
+    auto *card = window.findChild<QWidget *>("accountStatusCard");
+    auto *check = window.findChild<QPushButton *>("accountCheckButton");
+    auto *toggle = window.findChild<QCheckBox *>("runInBackgroundSwitch");
+    auto *alerts = window.findChild<QCheckBox *>("notificationsEnabledCheck");
+    auto *error = window.findChild<QLabel *>("settingsError");
+    auto *connection = window.findChild<QLabel *>("connectionValue");
+    auto *nav = window.findChild<QButtonGroup *>();
+    QVERIFY(card && check && toggle && alerts && error && connection && nav);
+    QCOMPARE(connection->text(), "Online");
+    const int children = card->findChildren<QWidget *>().size();
+    QVERIFY(children > 0);
+    for (int i = 1; i <= 100; ++i) {
+        snapshot["states"] = QJsonArray{QJsonObject{{"id", "a"}, {"nextDue", 1700000000 + i}}};
+        QVERIFY(window.applySnapshot(snapshot));
+        QCOMPARE(card->findChildren<QWidget *>().size(), children);
+    }
+    for (const auto &key : {"paused", "suspended", "online"}) {
+        const bool available = QByteArray(key) == "online";
+        snapshot[key] = !available;
+        QVERIFY(window.applySnapshot(snapshot));
+        QVERIFY(!check->isEnabled());
+        snapshot[key] = available;
+        QVERIFY(window.applySnapshot(snapshot));
+        QVERIFY(check->isEnabled());
+    }
+    window.show();
+    nav->button(3)->click();
+    toggle->setChecked(false);
+    alerts->setChecked(false);
+    QSignalSpy commands(&window, &SettingsWindow::commandRequested);
+    window.showCommandError("Write failed");
+    QVERIFY(error->isVisible());
+    QVERIFY(toggle->isChecked() && alerts->isChecked());
+    QCOMPARE(commands.count(), 0);
+    snapshot["config"] = appConfigToJson(defaultAppConfig());
+    QVERIFY(window.applySnapshot(snapshot));
+    QVERIFY(card->findChildren<QWidget *>().isEmpty());
 }
 
 void TestSettingsWindow::accountListTransitions()

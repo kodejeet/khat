@@ -187,7 +187,17 @@ QVBoxLayout *groupLayout(QVBoxLayout *page, CardFrame **outCard = nullptr)
 
 QHBoxLayout *groupRow(QVBoxLayout *group, Symbol symbol, QWidget **outContainer = nullptr)
 {
-    if (group->count()) {
+    // Optional rows own their divider so hiding a row leaves a single line.
+    if (outContainer) {
+        auto *wrap = new QWidget(group->parentWidget());
+        auto *content = new QVBoxLayout(wrap);
+        content->setContentsMargins(0, 0, 0, 0);
+        content->setSpacing(0);
+        group->addWidget(wrap);
+        *outContainer = wrap;
+        group = content;
+    }
+    if (outContainer || group->count()) {
         auto *dividerWrap = new QHBoxLayout;
         dividerWrap->setContentsMargins(31, 0, 0, 0);
         auto *line = new QFrame;
@@ -195,16 +205,6 @@ QHBoxLayout *groupRow(QVBoxLayout *group, Symbol symbol, QWidget **outContainer 
         line->setFixedHeight(1);
         dividerWrap->addWidget(line);
         group->addLayout(dividerWrap);
-    }
-    if (outContainer) {
-        auto *wrap = new QWidget(group->parentWidget());
-        auto *row = new QHBoxLayout(wrap);
-        row->setContentsMargins(0, 14, 0, 14);
-        row->setSpacing(14);
-        row->addWidget(symbolLabel(symbol, wrap));
-        group->addWidget(wrap);
-        *outContainer = wrap;
-        return row;
     }
     auto *row = new QHBoxLayout;
     row->setContentsMargins(0, 14, 0, 14);
@@ -339,7 +339,7 @@ SettingsWindow::SettingsWindow(QWidget *parent)
     if (!parent)
         setupWindowChrome();
     setMinimumSize(620, 460);
-    resize(780, 520);
+    resize(850, 610);
     setPalette(SettingsStyle::darkPalette());
     setStyleSheet(SettingsStyle::styleSheet());
     QFont f = font();
@@ -590,6 +590,12 @@ void SettingsWindow::buildUi()
     pages->addWidget(scrollable(buildNotificationsPage()));
     pages->addWidget(scrollable(buildStatusPage()));
     pages->addWidget(scrollable(buildSystemPage()));
+    m_settingsError = label({}, this);
+    m_settingsError->setObjectName(QStringLiteral("settingsError"));
+    setTextScale(m_settingsError, 0.90);
+    m_settingsError->setContentsMargins(32, 4, 32, 10);
+    m_settingsError->hide();
+    contentColumn->addWidget(m_settingsError);
     contentColumn->addWidget(pages, 1);
 
     root->addWidget(sidebar);
@@ -750,7 +756,7 @@ QWidget *SettingsWindow::buildAccountsPage()
         button->hide();
         actionsRow2->addWidget(button);
     }
-    actionsRow2->addStretch();
+    actionsRow2->insertStretch(1);
     layout->addLayout(actionsRow2);
     layout->addStretch();
 
@@ -910,13 +916,6 @@ QWidget *SettingsWindow::buildNotificationsPage()
         emit commandRequested({{"action", "test_notification"}});
     });
 
-    m_settingsError = label({}, page);
-    m_settingsError->setObjectName(QStringLiteral("settingsError"));
-    setTextScale(m_settingsError, 0.90);
-    m_settingsError->setContentsMargins(2, 6, 2, 0);
-    m_settingsError->hide();
-    layout->addWidget(m_settingsError);
-
     m_notificationDeliveryError = label({}, page);
     m_notificationDeliveryError->setObjectName(QStringLiteral("notificationDeliveryError"));
     setTextScale(m_notificationDeliveryError, 0.89);
@@ -988,6 +987,7 @@ QWidget *SettingsWindow::buildStatusPage()
     CardFrame *acctCard = nullptr;
     m_accountStatusLayout = groupLayout(layout, &acctCard);
     m_accountStatusCard = acctCard;
+    m_accountStatusCard->setObjectName(QStringLiteral("accountStatusCard"));
     m_accountStatusCard->hide();
 
     layout->addStretch();
@@ -999,7 +999,7 @@ QWidget *SettingsWindow::buildSystemPage()
 {
     auto *page = new QWidget;
     auto *layout = pageLayout(page, QStringLiteral("System"),
-                              QStringLiteral("Background lifecycle, login autostart, and diagnostics."));
+                              QStringLiteral("Choose when khat runs and check your installation."));
 
     auto *lifeGroup = groupLayout(layout);
 
@@ -1028,7 +1028,7 @@ QWidget *SettingsWindow::buildSystemPage()
     m_runInBackground = addSysSwitch(
         QStringLiteral("runInBackgroundSwitch"), Symbol::Activity,
         QStringLiteral("Run in background"),
-        QStringLiteral("Keep khatd running after closing Settings. Independent of Start at login."));
+        QStringLiteral("Keep checking for mail after you close Settings."));
     connect(m_runInBackground, &QCheckBox::toggled, this, [this](bool checked) {
         emitConfigPatch({{QStringLiteral("run_in_background"), checked}});
     });
@@ -1046,11 +1046,11 @@ QWidget *SettingsWindow::buildSystemPage()
     auto *pauseRow = groupRow(lifeGroup, Symbol::Pause);
     auto *pauseCopy = new QVBoxLayout;
     pauseCopy->setSpacing(2);
-    auto *pauseTitle = label(QStringLiteral("Monitoring control"), page);
+    auto *pauseTitle = label(QStringLiteral("Mail checks"), page);
     setTextScale(pauseTitle, 0.96, QFont::DemiBold);
     pauseCopy->addWidget(pauseTitle);
     auto *pauseDesc = label(
-        QStringLiteral("Pause polling and Pub/Sub without exiting khatd."), page, true);
+        QStringLiteral("Temporarily stop scheduled checks and inbox events."), page, true);
     setTextScale(pauseDesc, 0.87);
     pauseCopy->addWidget(pauseDesc);
     pauseRow->addLayout(pauseCopy, 1);
@@ -1068,7 +1068,7 @@ QWidget *SettingsWindow::buildSystemPage()
     setTextScale(quitTitle, 0.96, QFont::DemiBold);
     quitCopy->addWidget(quitTitle);
     auto *quitDesc = label(
-        QStringLiteral("Stop the background daemon and close Settings."), page, true);
+        QStringLiteral("Stop checking mail and close Settings."), page, true);
     setTextScale(quitDesc, 0.87);
     quitCopy->addWidget(quitDesc);
     quitRow->addLayout(quitCopy, 1);
@@ -1166,7 +1166,9 @@ void SettingsWindow::showCommandError(const QString &error)
         m_settingsError->setText(error);
         m_settingsError->show();
     }
-    setAccountMessage(error, true);
+    // Restore optimistic controls when the daemon rejected the edit.
+    populateNotifications();
+    populateSystemPage();
 }
 
 void SettingsWindow::showTestNotificationResult(bool ok, const QString &message)
@@ -1255,9 +1257,13 @@ bool SettingsWindow::applySnapshot(const QJsonObject &snapshot)
     }
     if (preferencesChanged || !saveError.isEmpty())
         populateNotifications();
-    if (accountsChanged)
+    if (accountsChanged) {
         populateAccounts();
-    populateAccountStatusList();
+        populateAccountStatusList();
+    } else {
+        // Pause, connectivity and suspend events can arrive without a row change.
+        updateAccountButtons();
+    }
     populateSystemPage();
     refreshStatus();
     return true;
@@ -1375,12 +1381,13 @@ void SettingsWindow::populateAccountStatusList()
     if (!m_accountStatusLayout || !m_accountStatusCard) {
         return;
     }
-    while (QLayoutItem *item = m_accountStatusLayout->takeAt(0)) {
-        if (QWidget *w = item->widget()) {
-            w->deleteLater();
-        }
+    // Rows and dividers are nested layouts. Deleting their layout items alone
+    // leaves the old widgets parented to the card, still painting over new rows.
+    const auto children = m_accountStatusCard->findChildren<QWidget *>(
+        Qt::FindDirectChildrenOnly);
+    qDeleteAll(children);
+    while (auto *item = m_accountStatusLayout->takeAt(0))
         delete item;
-    }
     if (m_remoteConfig.accounts.isEmpty()) {
         m_accountStatusCard->hide();
         return;
@@ -1456,9 +1463,10 @@ void SettingsWindow::populateSystemPage()
             setTextColor(m_startAtLoginDesc, SettingsStyle::secondaryText);
         } else {
             m_startAtLoginDesc->setText(
-                QStringLiteral("Start khatd automatically when you log in. Independent of Run in background."));
+                QStringLiteral("Start khat automatically when you sign in to your desktop."));
             setTextColor(m_startAtLoginDesc, SettingsStyle::secondaryText);
         }
+        m_startAtLogin->setAccessibleDescription(m_startAtLoginDesc->text());
     }
 
     const bool paused = m_snapshot.value(QStringLiteral("paused")).toBool();
@@ -1529,8 +1537,6 @@ void SettingsWindow::refreshStatus()
     if (m_pubsubStatus) {
         m_pubsubStatus->setText(push.isEmpty() ? QStringLiteral("Not configured") : push);
     }
-    if (!push.isEmpty())
-        connection += QStringLiteral(" · Pub/Sub · ") + push;
     m_connection->setText(connection);
 
     const bool running = m_snapshot.value("running").toBool();
@@ -1604,8 +1610,9 @@ void SettingsWindow::updateAccountButtons()
     if (m_checkAccount) {
         const bool paused = m_snapshot.value(QStringLiteral("paused")).toBool();
         const bool online = m_snapshot.value(QStringLiteral("online")).toBool(true);
+        const bool suspended = m_snapshot.value(QStringLiteral("suspended")).toBool();
         m_checkAccount->setEnabled(hasSelection && acc->enabled && !paused && online
-                                   && !m_authorizationBusy);
+                                   && !suspended && !m_authorizationBusy);
     }
     if (m_reauthorize) {
         m_reauthorize->setEnabled(hasSelection && !m_authorizationBusy);
