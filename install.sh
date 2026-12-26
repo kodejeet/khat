@@ -522,7 +522,11 @@ fi
 for rel in "${MANAGED_FILES[@]}"; do
     dst="$PREFIX/$rel"
     if [ -e "$dst" ] || [ -L "$dst" ]; then
-        OLD_WAS_INSTALLED=1
+        case "$rel" in
+            libexec/khat/khatd|bin/khat|bin/khat-settings|share/systemd/user/khat.service|share/khat-meta/profile)
+                OLD_WAS_INSTALLED=1
+                ;;
+        esac
         mkdir -p "$BACKUP_DIR/$(dirname "$rel")"
         cp -a "$dst" "$BACKUP_DIR/$rel"
     fi
