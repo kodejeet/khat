@@ -140,3 +140,21 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 dbus-run-session -- \
             ctest --test-dir build-asan -R "^(test-ipc|test-oauth-manager|test-notifications|test-service-control|test-cli)$" \
             --timeout 120 --output-on-failure
+
+  site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise the local gallery and user guide in Chrome
+        run: |
+          python3 -m venv "$RUNNER_TEMP/site-test"
+          "$RUNNER_TEMP/site-test/bin/pip" install playwright==1.55.0
+          "$RUNNER_TEMP/site-test/bin/python" tests/test_site.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site-preview
+          path: site-preview/*.png
+          retention-days: 7
