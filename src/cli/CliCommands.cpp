@@ -19,6 +19,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTextStream>
 #include <QThread>
@@ -399,17 +400,54 @@ int applyConfigPatch(const AppPaths &paths, const QString &socketPath,
         CliOutput::printError(err, json, Ipc::ExitCode::ConfigError);
         return rc(Ipc::ExitCode::ConfigError);
     }
+    if (patch.isEmpty()) {
+        CliOutput::printError(QStringLiteral("Configuration patch is empty."), json,
+                              Ipc::ExitCode::ConfigError);
+        return rc(Ipc::ExitCode::ConfigError);
+    }
     QJsonObject merged = appConfigToJson(store.config());
+    static const QSet<QString> allowedNotifyKeys{
+        QStringLiteral("enabled"),
+        QStringLiteral("show_preview"),
+        QStringLiteral("include_updates"),
+        QStringLiteral("poll_interval_minutes"),
+    };
     for (auto it = patch.constBegin(); it != patch.constEnd(); ++it) {
-        if (it.key() == QStringLiteral("notifications") && it.value().isObject()) {
-            QJsonObject n = merged.value(QStringLiteral("notifications")).toObject();
+        if (it.key() == QStringLiteral("run_in_background")) {
+            if (!it.value().isBool()) {
+                CliOutput::printError(QStringLiteral("run_in_background must be a boolean."),
+                                      json, Ipc::ExitCode::ConfigError);
+                return rc(Ipc::ExitCode::ConfigError);
+            }
+            merged.insert(QStringLiteral("run_in_background"), it.value());
+        } else if (it.key() == QStringLiteral("notifications")) {
+            if (!it.value().isObject()) {
+                CliOutput::printError(QStringLiteral("notifications must be an object."),
+                                      json, Ipc::ExitCode::ConfigError);
+                return rc(Ipc::ExitCode::ConfigError);
+            }
             const QJsonObject np = it.value().toObject();
+            if (np.isEmpty()) {
+                CliOutput::printError(QStringLiteral("Notification patch is empty."),
+                                      json, Ipc::ExitCode::ConfigError);
+                return rc(Ipc::ExitCode::ConfigError);
+            }
+            QJsonObject n = merged.value(QStringLiteral("notifications")).toObject();
             for (auto nit = np.constBegin(); nit != np.constEnd(); ++nit) {
+                if (!allowedNotifyKeys.contains(nit.key())) {
+                    CliOutput::printError(
+                        QStringLiteral("Unknown notification setting: %1.").arg(nit.key()),
+                        json, Ipc::ExitCode::ConfigError);
+                    return rc(Ipc::ExitCode::ConfigError);
+                }
                 n.insert(nit.key(), nit.value());
             }
             merged.insert(QStringLiteral("notifications"), n);
         } else {
-            merged.insert(it.key(), it.value());
+            CliOutput::printError(
+                QStringLiteral("Unknown configuration setting: %1.").arg(it.key()),
+                json, Ipc::ExitCode::ConfigError);
+            return rc(Ipc::ExitCode::ConfigError);
         }
     }
     AppConfig updated;
@@ -476,6 +514,11 @@ int applyAccountPatch(const AppPaths &paths, const QString &socketPath,
         CliOutput::printError(err, json, Ipc::ExitCode::ConfigError);
         return rc(Ipc::ExitCode::ConfigError);
     }
+    if (patch.isEmpty()) {
+        CliOutput::printError(QStringLiteral("No account changes provided."), json,
+                              Ipc::ExitCode::Usage);
+        return rc(Ipc::ExitCode::Usage);
+    }
     AppConfig config = store.config();
     const int idx = resolveLocalAccountIndex(config, selector);
     if (idx < 0) {
@@ -486,14 +529,44 @@ int applyAccountPatch(const AppPaths &paths, const QString &socketPath,
     AccountConfig &account = config.accounts[idx];
     for (auto it = patch.constBegin(); it != patch.constEnd(); ++it) {
         if (it.key() == QStringLiteral("enabled")) {
+            if (!it.value().isBool()) {
+                CliOutput::printError(QStringLiteral("enabled must be a boolean."), json,
+                                      Ipc::ExitCode::Usage);
+                return rc(Ipc::ExitCode::Usage);
+            }
             account.enabled = it.value().toBool();
         } else if (it.key() == QStringLiteral("display_name")) {
+            if (!it.value().isString()) {
+                CliOutput::printError(QStringLiteral("display_name must be a string."), json,
+                                      Ipc::ExitCode::Usage);
+                return rc(Ipc::ExitCode::Usage);
+            }
             account.displayName = it.value().toString().trimmed();
         } else if (it.key() == QStringLiteral("pubsub_topic")) {
-            account.pubsubTopic = it.value().isNull() ? QString() : it.value().toString().trimmed();
+            if (it.value().isNull()) {
+                account.pubsubTopic.clear();
+            } else if (it.value().isString()) {
+                account.pubsubTopic = it.value().toString().trimmed();
+            } else {
+                CliOutput::printError(QStringLiteral("pubsub_topic must be a string or null."),
+                                      json, Ipc::ExitCode::Usage);
+                return rc(Ipc::ExitCode::Usage);
+            }
         } else if (it.key() == QStringLiteral("pubsub_subscription")) {
-            account.pubsubSubscription =
-                it.value().isNull() ? QString() : it.value().toString().trimmed();
+            if (it.value().isNull()) {
+                account.pubsubSubscription.clear();
+            } else if (it.value().isString()) {
+                account.pubsubSubscription = it.value().toString().trimmed();
+            } else {
+                CliOutput::printError(
+                    QStringLiteral("pubsub_subscription must be a string or null."), json,
+                    Ipc::ExitCode::Usage);
+                return rc(Ipc::ExitCode::Usage);
+            }
+        } else {
+            CliOutput::printError(QStringLiteral("Unknown account setting: %1.").arg(it.key()),
+                                  json, Ipc::ExitCode::Usage);
+            return rc(Ipc::ExitCode::Usage);
         }
     }
     const QStringList errs = validateAppConfig(config);
