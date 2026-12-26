@@ -56,7 +56,7 @@ cleanup() {
 }
 trap cleanup EXIT
 export HOME="$profile" XDG_CONFIG_HOME="$profile/config" XDG_DATA_HOME="$profile/data"
-export XDG_CACHE_HOME="$profile/cache" XDG_RUNTIME_DIR="$profile/run"
+export XDG_CACHE_HOME="$profile/cache" XDG_RUNTIME_DIR="$profile/run" XDG_STATE_HOME="$profile/state"
 export QT_QPA_PLATFORM=offscreen DBUS_SYSTEM_BUS_ADDRESS="unix:path=$profile/no-system-bus"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 socket="$XDG_RUNTIME_DIR/khat/instance.sock"
@@ -117,6 +117,27 @@ check_processes() {
 
 check_processes ""
 "$daemon_bin" --foreground | grep -F "PID $daemon"
+
+# Exercise reset with a running daemon and no dependency on the CLI.
+helper="$(dirname "$0")/../test-local"
+if command -v python3 >/dev/null && [ -x "$helper" ]; then
+    db="$XDG_DATA_HOME/khat/state.db"
+    test -s "$db"
+    "$helper" reset
+    wait "$daemon"
+    daemon=
+    test ! -e "$db"
+    test ! -S "$socket"
+    "$helper" restore
+    test -s "$db"
+    "$daemon_bin" --foreground &
+    daemon=$!
+    for i in $(seq 1 100); do
+        if [ -S "$socket" ]; then break; fi
+        sleep 0.05
+    done
+    "$daemon_bin" --foreground | grep -F "PID $daemon"
+fi
 
 if [ "$mode" = cli ]; then
     "$cli_bin" | grep -F "Daemon: running"

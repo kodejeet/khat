@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Install and launch a local Khat profile, or reset and restore its local files."""
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+
+
+def xdg(variable, default):
+    path = Path(os.environ.get(variable) or default)
+    if not path.is_absolute() or path == Path("/"):
+        raise SystemExit(f"Invalid {variable}: {path}")
+    return path
+
+
+def activate(profile):
+    root = Path(__file__).resolve().parent
+    subprocess.run(["bash", root / "install.sh", "--non-interactive", "--" + profile],
+                   cwd=root, check=True)
+    binaries = Path.home() / ".local/bin"
+    if profile == "gui":
+        # GUI-only installations start the daemon themselves.
+        window = subprocess.Popen([binaries / "khat-settings"], start_new_session=True)
+        try:
+            raise SystemExit(window.wait(timeout=1))
+        except subprocess.TimeoutExpired:
+            return
+    cli = binaries / "khat"
+    subprocess.run([cli, "service", "start"], check=True)
+    subprocess.run([cli, "status"], check=True)
+    if profile == "both":
+        subprocess.run([cli, "settings", "open"], check=True)
+
+
+def lock_profile(data):
+    # khatd holds this directory lock even when its socket is unavailable.
+    data.mkdir(parents=True, exist_ok=True)
+    fd = os.open(data, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except BlockingIOError:
+        pass
+    runtime = xdg("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}") / "khat"
+    pid = int((runtime / "instance.lock").read_text().partition("\n")[0])
+    if not any(os.path.samefile(data, f) for f in Path(f"/proc/{pid}/fd").iterdir()
+               if f.exists()):
+        raise SystemExit("Another session owns this profile. Quit khat there first.")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(3)
+        client.connect(str(runtime / "instance.sock"))
+        client.sendall(b"quit\n")
+        if not client.makefile("rb").readline(4096).startswith(b"ok"):
+            raise SystemExit("khat refused to quit. No files changed.")
+    for _ in range(200):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            time.sleep(0.05)
+    raise SystemExit("khat is still busy. No files changed.")
+
+
+def change_data(action, backup):
+    os.umask(0o077)
+    home = Path.home()
+    config = xdg("XDG_CONFIG_HOME", home / ".config") / "khat"
+    data = xdg("XDG_DATA_HOME", home / ".local/share") / "khat"
+    store = xdg("XDG_STATE_HOME", home / ".local/state") / "khat-test-backups"
+    paths = [config / "config.json", config / "oauth-client.json"]
+    paths += [data / ("state.db" + suffix) for suffix in ("", "-wal", "-shm", "-journal")]
+    if any(d.is_symlink() for d in (config, data, store)):
+        raise SystemExit("Refusing to change a symlinked khat directory.")
+    store.mkdir(parents=True, exist_ok=True)
+    if store.stat().st_uid != os.getuid() or store.stat().st_mode & 0o077:
+        raise SystemExit(f"Expected a private backup directory (mode 700): {store}")
+    source = None
+    if action == "restore":
+        saved = {p.name: p for p in store.glob("case-*") if not p.is_symlink()
+                 and (p / "complete").is_file()}
+        source = saved.get(backup or max(saved, default=""))
+        if not source:
+            raise SystemExit(f"No matching backup in {store}")
+    fd = lock_profile(data)
+    try:
+        for path in paths:
+            for item in ([path, source / path.name] if source else [path]):
+                if item.is_symlink() or (item.exists() and not item.is_file()):
+                    raise SystemExit(f"Expected a regular file: {item}")
+        current = [p for p in paths if p.exists()]
+        if current:
+            dest = Path(tempfile.mkdtemp(prefix=f"case-{time.time_ns()}-", dir=store))
+            for path in current:
+                shutil.copy2(path, dest / path.name)
+            (dest / "complete").touch()
+            print(f"Backup: {dest}\nRecover with ./test-local restore {dest.name}", flush=True)
+            for path in current:
+                path.unlink()
+        if source:
+            config.mkdir(parents=True, exist_ok=True)
+            for path in paths:
+                if (source / path.name).is_file():
+                    shutil.copy2(source / path.name, path)
+            print(f"Restored {source.name}")
+        print("khat is stopped. Keyring tokens and Google access are unchanged.")
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("cli", "gui", "both", "reset", "restore"))
+    parser.add_argument("backup", nargs="?", help="backup ID for restore (default: latest)")
+    args = parser.parse_args()
+    if args.backup and args.action != "restore":
+        parser.error("only restore takes a backup ID")
+    try:
+        if args.action in ("reset", "restore"):
+            change_data(args.action, args.backup)
+        else:
+            activate(args.action)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        raise SystemExit(f"test-local: {exc}") from exc

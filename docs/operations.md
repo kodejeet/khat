@@ -422,6 +422,25 @@ application's runtime files.
   DND. The app deliberately uses normal urgency and never changes GNOME
   settings. Critical urgency is not used merely to bypass DND.
 
+## Try different profiles from a checkout
+
+Run `./test-local gui`, `./test-local cli` or `./test-local both` with Python 3
+as your desktop user. Each command runs the installer for that profile under
+`~/.local`, replacing the previous binaries. The CLI prints status and the GUI
+opens Settings. Accounts and settings carry over between installations.
+
+Run `./test-local reset` for a fresh start. It asks the active daemon to quit,
+waits for its profile lock and backs up the account configuration, optional
+OAuth client and SQLite history before clearing those files. Run a profile
+command again to start with defaults. Login settings, keyring tokens and
+Google grants stay in place. Use a separate test account for sign-in and
+revocation tests. Signing into the same address can replace its keyring token.
+
+Run `./test-local restore` for the latest backup or `./test-local restore CASE_ID`
+for an earlier one. Restore also backs up the current files and leaves khat
+stopped. Keep the backups in `${XDG_STATE_HOME:-~/.local/state}/khat-test-backups`
+private and remove them when you finish testing.
+
 ## Backup, reset, and privacy
 
 - Back up `config.json` and any optional `oauth-client.json` override as

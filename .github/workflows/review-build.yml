@@ -38,7 +38,7 @@ jobs:
       - name: Install build and test dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git g++ cmake ninja-build qt6-base-dev libqt6sql6-sqlite dbus-daemon fonts-dejavu-core desktop-file-utils
+          apt-get install -y --no-install-recommends ca-certificates git g++ cmake ninja-build qt6-base-dev libqt6sql6-sqlite dbus-daemon fonts-dejavu-core desktop-file-utils python3
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
