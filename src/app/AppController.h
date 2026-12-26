@@ -95,6 +95,7 @@ public:
     bool hasCachedToken(const QString &accountId) const;
     bool hasPubSubGrant(const QString &accountId) const;
     bool hasPendingOperation() const;
+    bool hasPendingRemovals() const { return !m_pendingRemovals.isEmpty(); }
     bool isAuthorizing() const;
     OAuthClientStatus oauthClientStatus() const;
     static bool validateFiles(const AppPaths &paths, QStringList *errors,
@@ -137,6 +138,7 @@ signals:
     void addAccountRequested();
     void reauthorizeAccountRequested(const QString &accountId);
     void accountRemoved(const QString &accountId);
+    void removalsFinished();
     void authorizationUrlReady(const QUrl &url);
     void authorizationBrowserFailed(const QUrl &url, const QString &error);
     void authorizationFinished(const QString &accountId, const QString &email, bool newAccount);

@@ -612,6 +612,12 @@ void TestSettingsWindow::partialPatchesAndSystemControls()
     pauseBtn->click();
     QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "resume");
 
+    // Resume only takes effect once the daemon confirms the change.
+    QVERIFY(!checkAcc->isEnabled());
+    snapshot["paused"] = false;
+    QVERIFY(window.applySnapshot(snapshot));
+    QVERIFY(checkAcc->isEnabled());
+
     // Test notification, per-account toggle & check.
     testBtn->click();
     QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "test_notification");
@@ -639,8 +645,16 @@ void TestSettingsWindow::partialPatchesAndSystemControls()
     QCOMPARE(promptCount, 1);
     QCOMPARE(commands.count(), beforeQuit);
 
-    // Quit proceeds immediately when idle (no prompt).
+    // Removing credentials cannot be cancelled with the sign-in prompt.
     snapshot["busy"] = false;
+    snapshot["removing"] = true;
+    QVERIFY(window.applySnapshot(snapshot));
+    QVERIFY(!quitBtn->isEnabled());
+    quitBtn->click();
+    QCOMPARE(commands.count(), beforeQuit);
+
+    // Quit proceeds immediately when idle (no prompt).
+    snapshot["removing"] = false;
     snapshot["pendingOperation"] = false;
     QVERIFY(window.applySnapshot(snapshot));
     quitBtn->click();

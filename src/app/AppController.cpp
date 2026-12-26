@@ -427,6 +427,8 @@ void AppController::setupOAuth()
                         }
                     }
                     emit settingsChanged();
+                    if (!hasPendingRemovals())
+                        emit removalsFinished();
                     return;
                 }
                 if (warning.isEmpty()) {
@@ -996,7 +998,7 @@ bool AppController::hasPubSubGrant(const QString &accountId) const
 
 bool AppController::hasPendingOperation() const
 {
-    return isAuthorizing() || !m_pendingRemovals.isEmpty();
+    return isAuthorizing() || hasPendingRemovals();
 }
 
 bool AppController::isAuthorizing() const
@@ -1634,6 +1636,7 @@ QJsonObject AppController::settingsSnapshot()
             {"config", appConfigToJson(m_config.config())},
             {"states", states},
             {"busy", isAuthorizing()},
+            {"removing", hasPendingRemovals()},
             {"authUrl", m_lastAuthorizationUrl},
             {"message", m_accountMessage.left(1024)},
             {"error", m_accountMessageIsError},

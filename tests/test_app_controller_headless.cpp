@@ -506,6 +506,7 @@ private slots:
         QVERIFY2(controller.initialize(&err), qPrintable(err));
         QTRY_COMPARE_WITH_TIMEOUT(initDone.count(), 1, 3000);
 
+        QSignalSpy drained(&controller, &AppController::removalsFinished);
         // 1) Revocation fails (warning), local delete succeeds -> ok=true with warning.
         bool done1 = false;
         bool ok1 = false;
@@ -523,11 +524,15 @@ private slots:
         QVERIFY(!done1);
         QTRY_VERIFY_WITH_TIMEOUT(static_cast<bool>(storePtr->pendingRemove), 3000);
         QVERIFY(!done1);
+        QVERIFY(controller.settingsSnapshot().value("removing").toBool());
+        QCOMPARE(drained.count(), 0);
         auto complete1 = std::exchange(storePtr->pendingRemove, {});
         complete1();
         QTRY_VERIFY_WITH_TIMEOUT(done1, 3000);
         QVERIFY(ok1);
         QVERIFY(!warn1.isEmpty());
+        QCOMPARE(drained.count(), 1);
+        QVERIFY(!controller.settingsSnapshot().value("removing").toBool());
         QVERIFY(!controller.hasPendingOperation());
 
         // 2) Local Secret Service delete fails -> ok=false.
@@ -548,6 +553,7 @@ private slots:
         complete2();
         QTRY_VERIFY_WITH_TIMEOUT(done2, 3000);
         QVERIFY(!ok2);
+        QCOMPARE(drained.count(), 2);
         QVERIFY(err2.contains(QStringLiteral("delete denied")));
 
         // 3) Shutdown while removal is in flight drains callback with Unavailable.

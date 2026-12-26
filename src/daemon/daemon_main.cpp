@@ -164,7 +164,28 @@ int main(int argc, char *argv[])
         app.quit();
     };
 
-    DaemonCommandRouter commandRouter(&controller, &uiSession, &serviceControl, performQuit);
+    // Removing the account from config precedes asynchronous revocation and
+    // keyring deletion. Keep the event loop alive until both have finished.
+    enum class DeferredQuit { None, WindowClosed, Explicit };
+    auto deferred = DeferredQuit::None;
+    const auto requestQuit = [&] {
+        if (controller.hasPendingRemovals())
+            deferred = DeferredQuit::Explicit;
+        else
+            performQuit();
+    };
+    QObject::connect(&controller, &AppController::removalsFinished, &app, [&] {
+        if (controller.hasPendingRemovals() || quitting)
+            return;
+        const bool stop = deferred == DeferredQuit::Explicit
+            || (deferred == DeferredQuit::WindowClosed && !uiSession.isAttached()
+                && !controller.configStore()->config().runInBackground);
+        deferred = DeferredQuit::None;
+        if (stop)
+            performQuit();
+    }, Qt::QueuedConnection);
+
+    DaemonCommandRouter commandRouter(&controller, &uiSession, &serviceControl, requestQuit);
     {
         const QString selfDaemon = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
         const QString prefix = QDir::cleanPath(QFileInfo(selfDaemon).absolutePath()
@@ -192,9 +213,13 @@ int main(int argc, char *argv[])
     // When Run in background is disabled, closing the Settings window cleanly
     // stops khatd as well (exit 0 so systemd Restart=on-failure does not respawn).
     QObject::connect(&uiSession, &UiSession::sessionClosed, &app, [&] {
-        if (!quitting && !controller.configStore()->config().runInBackground) {
+        if (quitting || controller.configStore()->config().runInBackground
+            || deferred == DeferredQuit::Explicit)
+            return;
+        if (controller.hasPendingRemovals())
+            deferred = DeferredQuit::WindowClosed;
+        else
             performQuit();
-        }
     });
 
     instance.setCommandHandler(

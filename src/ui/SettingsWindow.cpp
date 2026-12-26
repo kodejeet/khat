@@ -1470,6 +1470,9 @@ void SettingsWindow::populateSystemPage()
     }
 
     const bool paused = m_snapshot.value(QStringLiteral("paused")).toBool();
+    const bool removing = m_snapshot.value(QStringLiteral("removing")).toBool();
+    m_quitKhat->setEnabled(!removing);
+    m_quitKhat->setToolTip(removing ? QStringLiteral("Finishing account removal…") : QString());
     m_pauseResume->setText(paused ? QStringLiteral("Resume monitoring")
                                   : QStringLiteral("Pause monitoring"));
     m_pauseResume->setIcon(icon(paused ? Symbol::Play : Symbol::Pause, SettingsStyle::secondaryText));
