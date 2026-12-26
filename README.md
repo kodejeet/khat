@@ -85,6 +85,33 @@ v0.1.32 release predates the profile selector.
 curl -fsSL https://kodejeet.github.io/khat/install | bash
 ```
 
+<details>
+<summary><b>VERIFY BEFORE INSTALLING</b></summary>
+
+```sh
+curl -fsSL https://kodejeet.github.io/khat/install | bashka
+```
+
+**OR**
+
+Download the script and inspect it yourself before running it (run both blocks
+in the same shell):
+
+```sh
+script="$(mktemp)"
+curl -fsSL https://kodejeet.github.io/khat/install -o "$script"
+less "$script"
+```
+
+Once you have reviewed it, run it and remove the temporary copy:
+
+```sh
+bash "$script"
+rm "$script"
+```
+
+</details>
+
 To try the modular build, run one installer command from this checkout.
 
 ```sh
