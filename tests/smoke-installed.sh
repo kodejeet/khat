@@ -22,7 +22,7 @@ cleanup() {
 }
 trap cleanup EXIT
 export HOME="$profile" XDG_CONFIG_HOME="$profile/config" XDG_DATA_HOME="$profile/data"
-export XDG_CACHE_HOME="$profile/cache" XDG_RUNTIME_DIR="$profile/run"
+export XDG_CACHE_HOME="$profile/cache" XDG_RUNTIME_DIR="$profile/run" XDG_STATE_HOME="$profile/state"
 export QT_QPA_PLATFORM=offscreen DBUS_SYSTEM_BUS_ADDRESS="unix:path=$profile/no-system-bus"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 socket="$XDG_RUNTIME_DIR/khat/instance.sock"
@@ -73,6 +73,28 @@ check_processes() {
 "$binary" --background --foreground | grep -F "PID $daemon"
 test -z "$(settings_pids)"
 check_processes ""
+
+# Check a reversible reset against this private profile and its running checker.
+local_test="$(dirname "$0")/../test-local"
+if command -v python3 >/dev/null && [ -x "$local_test" ]; then
+    db="$XDG_DATA_HOME/khat/state.db"
+    test -s "$db"
+    "$local_test" reset
+    wait "$daemon"
+    daemon=
+    test ! -e "$db"
+    test ! -S "$socket"
+    "$local_test" restore
+    test -s "$db"
+    "$binary" --background --foreground &
+    daemon=$!
+    for i in $(seq 1 100); do
+        if [ -S "$socket" ]; then break; fi
+        sleep 0.05
+    done
+    "$binary" --background --foreground | grep -F "PID $daemon"
+fi
+
 if grep -E 'libQt6(Gui|Widgets)' "/proc/$daemon/maps"; then exit 1; fi
 grep -E '^(Rss|Pss|Private_Clean|Private_Dirty):' "/proc/$daemon/smaps_rollup"
 "$binary" --settings
