@@ -41,8 +41,8 @@ public:
     // Full status payload for explicit CLI status / account.list calls.
     QJsonObject buildFullStatus(bool includeSeenCounts);
 
-    // Configure canonical executable and unit paths used for exact systemd ownership checks.
-    void setOwnershipPaths(const QString &daemonExe, const QString &unitPath,
+    // Configure canonical executable paths used for exact systemd ownership checks.
+    void setOwnershipPaths(const QString &daemonExe,
                            const QString &legacyCliExe = {});
 
     // Refresh cached autostart status asynchronously without blocking the event loop.
@@ -68,7 +68,6 @@ private:
     QuitHandler m_quitHandler;
 
     QString m_expectedDaemonExe;
-    QString m_expectedUnitPath;
     QString m_expectedLegacyCliExe;
 
     ServiceStatus m_cachedAutostart;

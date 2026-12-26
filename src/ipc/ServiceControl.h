@@ -47,8 +47,9 @@ public:
     // exactly after canonicalization (never substring matching).
     bool unitMatchesExecutable(const ServiceStatus &status,
                                const QString &expectedExecutable) const;
-    bool unitMatchesPath(const ServiceStatus &status,
-                         const QString &expectedUnitPath) const;
+    // Use effective ExecStart. A matching fragment can have a foreign drop-in.
+    bool ownsUnit(const ServiceStatus &status, const QString &daemonExe,
+                  const QString &legacyCliExe) const;
 
 private:
     bool run(const QStringList &args, QString *stdoutText, QString *stderrText,

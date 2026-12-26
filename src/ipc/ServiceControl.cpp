@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QPointer>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTimer>
@@ -539,11 +540,12 @@ bool ServiceControl::unitMatchesExecutable(const ServiceStatus &status,
     return canonicalOrClean(parsed) == canonicalOrClean(expectedExecutable);
 }
 
-bool ServiceControl::unitMatchesPath(const ServiceStatus &status,
-                                     const QString &expectedUnitPath) const
+bool ServiceControl::ownsUnit(const ServiceStatus &status, const QString &daemonExe,
+                              const QString &legacyCliExe) const
 {
-    if (!status.unitInstalled || status.fragmentPath.isEmpty() || expectedUnitPath.isEmpty()) {
-        return false;
-    }
-    return canonicalOrClean(status.fragmentPath) == canonicalOrClean(expectedUnitPath);
+    if (unitMatchesExecutable(status, daemonExe))
+        return true;
+    static const QRegularExpression background(QStringLiteral(R"(\s--background(?:\s|$))"));
+    return unitMatchesExecutable(status, legacyCliExe)
+        && background.match(status.execStart).hasMatch();
 }

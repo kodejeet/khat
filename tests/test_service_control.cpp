@@ -89,8 +89,18 @@ void TestServiceControl::verifiesUnitExecutableOwnership()
     // Reject substring spoof paths.
     QVERIFY(!control.unitMatchesExecutable(st, QStringLiteral("/home/test/.local/libexec/khat/khatd-other")));
     QVERIFY(!control.unitMatchesExecutable(st, QStringLiteral("/home/test/.local/libexec/khat/khat")));
-    QVERIFY(control.unitMatchesPath(st, QStringLiteral("/home/test/.local/share/systemd/user/khat.service")));
-    QVERIFY(!control.unitMatchesPath(st, QStringLiteral("/home/test/.local-other/share/systemd/user/khat.service")));
+    const QString daemon = QStringLiteral("/home/test/.local/libexec/khat/khatd");
+    const QString legacy = QStringLiteral("/home/test/.local/bin/khat");
+    QVERIFY(control.ownsUnit(st, daemon, legacy));
+    // A drop-in leaves the correct fragment in place but runs a different binary.
+    st.execStart = QStringLiteral("{ path=/other/libexec/khat/khatd ; argv[]=/other/libexec/khat/khatd ; }");
+    QVERIFY(!control.ownsUnit(st, daemon, legacy));
+    st.execStart.clear();
+    QVERIFY(!control.ownsUnit(st, daemon, legacy));
+    st.execStart = legacy + QStringLiteral(" --background-other");
+    QVERIFY(!control.ownsUnit(st, daemon, legacy));
+    st.execStart = legacy + QStringLiteral(" --background --foreground");
+    QVERIFY(control.ownsUnit(st, daemon, legacy));
 
     // Quoted paths with spaces, escapes, %%, and $$.
     ServiceStatus spaced;

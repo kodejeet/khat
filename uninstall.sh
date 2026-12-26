@@ -137,30 +137,19 @@ parse_exec_start_path() {
     unescape_systemd_token "$raw"
 }
 
+# A drop-in can replace ExecStart without changing FragmentPath.
 unit_is_owned() {
-    local frag="$1"
-    local exec_start="$2"
-    local unit_file="$3"
-    local daemon_bin="$4"
-    local cli_bin="$5"
-    local canon_unit canon_daemon canon_cli canon_frag exec_path canon_exec
-    canon_unit="$(readlink -m -- "$unit_file")"
-    canon_daemon="$(readlink -m -- "$daemon_bin")"
-    canon_cli="$(readlink -m -- "$cli_bin")"
-    if [ -n "$frag" ]; then
-        canon_frag="$(readlink -m -- "$frag")"
-        if [ "$canon_frag" = "$canon_unit" ]; then
-            return 0
-        fi
-    fi
+    local exec_start="$1" daemon_bin="$2" cli_bin="$3"
+    local exec_path canon_exec
     exec_path="$(parse_exec_start_path "$exec_start")"
-    if [ -n "$exec_path" ]; then
-        canon_exec="$(readlink -m -- "$exec_path")"
-        if [ "$canon_exec" = "$canon_daemon" ] || [ "$canon_exec" = "$canon_cli" ]; then
-            return 0
-        fi
+    [[ "$exec_path" == /* ]] || return 1
+    canon_exec="$(readlink -m -- "$exec_path")"
+    if [ "$canon_exec" = "$(readlink -m -- "$daemon_bin")" ]; then
+        return 0
     fi
-    return 1
+    # Pre-modular installations used khat --background --foreground.
+    [ "$canon_exec" = "$(readlink -m -- "$cli_bin")" ] &&
+        [[ "$exec_start" =~ [[:space:]]--background([[:space:]]|$) ]]
 }
 
 # ---------------------------------------------------------------------------
@@ -179,11 +168,15 @@ if command -v systemctl >/dev/null 2>&1; then
         esac
     done <<< "$show_out"
     if [ "$load_state" = "loaded" ]; then
-        if unit_is_owned "$frag" "$exec_start" "$UNIT_FILE" "$DAEMON_BIN" "$CLI_BIN"; then
+        if unit_is_owned "$exec_start" "$DAEMON_BIN" "$CLI_BIN"; then
             if systemctl --user disable --now khat.service >/dev/null 2>&1; then
                 log "Disabled and stopped the khat systemd user service"
             fi
         else
+            if [ -n "$frag" ] && [ "$(readlink -m -- "$frag")" = "$(readlink -m -- "$UNIT_FILE")" ]; then
+                warn "Refusing to modify $UNIT_FILE because its effective ExecStart does not match this installation. Check systemctl --user cat khat.service."
+                exit 1
+            fi
             warn "Existing khat.service belongs to another installation (${frag:-$exec_start}); leaving it untouched."
         fi
     fi

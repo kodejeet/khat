@@ -171,7 +171,6 @@ int main(int argc, char *argv[])
                                                + QStringLiteral("/../.."));
         commandRouter.setOwnershipPaths(
             selfDaemon,
-            prefix + QStringLiteral("/share/systemd/user/khat.service"),
             prefix + QStringLiteral("/bin/khat"));
     }
     router = &commandRouter;

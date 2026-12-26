@@ -51,41 +51,6 @@ int rc(Ipc::ExitCode code)
     return static_cast<int>(code);
 }
 
-QString expectedUnitPathFor(const QString &daemonExe, const QString &selfExe)
-{
-    if (!daemonExe.isEmpty()) {
-        const QString canonical = QFileInfo(daemonExe).canonicalFilePath();
-        const QString exe = canonical.isEmpty() ? daemonExe : canonical;
-        const QString prefix =
-            QDir::cleanPath(QFileInfo(exe).absolutePath() + QStringLiteral("/../.."));
-        return prefix + QStringLiteral("/share/systemd/user/khat.service");
-    }
-    if (!selfExe.isEmpty()) {
-        const QString canonical = QFileInfo(selfExe).canonicalFilePath();
-        const QString exe = canonical.isEmpty() ? selfExe : canonical;
-        const QString prefix =
-            QDir::cleanPath(QFileInfo(exe).absolutePath() + QStringLiteral("/.."));
-        return prefix + QStringLiteral("/share/systemd/user/khat.service");
-    }
-    return QString();
-}
-
-bool isOwnedServiceUnit(const ServiceControl &sc, const ServiceStatus &st,
-                        const QString &daemonExe, const QString &selfExe)
-{
-    if (!st.unitInstalled) {
-        return false;
-    }
-    if (!daemonExe.isEmpty() && sc.unitMatchesExecutable(st, daemonExe)) {
-        return true;
-    }
-    if (!selfExe.isEmpty() && sc.unitMatchesExecutable(st, selfExe)) {
-        return true;
-    }
-    const QString unitPath = expectedUnitPathFor(daemonExe, selfExe);
-    return !unitPath.isEmpty() && sc.unitMatchesPath(st, unitPath);
-}
-
 enum class LockResult
 {
     Acquired,
@@ -168,22 +133,6 @@ public:
 private:
     int m_fd = -1;
 };
-
-QList<pid_t> matchingDaemonPids(const QString &daemonExe, const QString &selfExe)
-{
-    QList<pid_t> pids;
-    if (!daemonExe.isEmpty()) {
-        pids.append(ProcessMatch::findProcessesByExecutables({daemonExe}));
-    }
-    if (!selfExe.isEmpty()) {
-        for (const pid_t pid : ProcessMatch::findLegacyDaemons(selfExe)) {
-            if (!pids.contains(pid)) {
-                pids.append(pid);
-            }
-        }
-    }
-    return pids;
-}
 
 bool ensureDaemonRunning(const QString &socketPath, bool json, QString *errorOut)
 {
@@ -1509,7 +1458,7 @@ int runServiceCommand(QStringList args, const AppPaths &paths, const QString &so
         const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
         const QString selfExe = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
         if (st.systemdAvailable && st.unitInstalled && st.enabled
-            && isOwnedServiceUnit(sc, st, daemonExe, selfExe)) {
+            && sc.ownsUnit(st, daemonExe, selfExe)) {
             QString err;
             if (sc.start(&err)) {
                 CliOutput::printMessage(QStringLiteral("Started khat.service."), json);
@@ -1529,7 +1478,12 @@ int runServiceCommand(QStringList args, const AppPaths &paths, const QString &so
         const ServiceStatus st = sc.status();
         const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
         const QString selfExe = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
-        if (st.active && isOwnedServiceUnit(sc, st, daemonExe, selfExe)) {
+        if (st.active && st.unitInstalled && !sc.ownsUnit(st, daemonExe, selfExe)) {
+            CliOutput::printError(QStringLiteral("Another installation owns the active khat.service."),
+                                  json, Ipc::ExitCode::Busy);
+            return rc(Ipc::ExitCode::Busy);
+        }
+        if (st.active && st.unitInstalled) {
             sc.stop();
         }
         return stopDaemonProcesses(paths, false, json);
@@ -1539,8 +1493,12 @@ int runServiceCommand(QStringList args, const AppPaths &paths, const QString &so
         const ServiceStatus st = sc.status();
         const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
         const QString selfExe = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
-        if (st.systemdAvailable && st.unitInstalled && st.active
-            && isOwnedServiceUnit(sc, st, daemonExe, selfExe)) {
+        if (st.systemdAvailable && st.unitInstalled && st.active) {
+            if (!sc.ownsUnit(st, daemonExe, selfExe)) {
+                CliOutput::printError(QStringLiteral("Another installation owns the active khat.service."),
+                                      json, Ipc::ExitCode::Busy);
+                return rc(Ipc::ExitCode::Busy);
+            }
             QString err;
             if (sc.restart(&err)) {
                 CliOutput::printMessage(QStringLiteral("Restarted khat.service."), json);
@@ -1551,7 +1509,9 @@ int runServiceCommand(QStringList args, const AppPaths &paths, const QString &so
                 json, Ipc::ExitCode::Unavailable);
             return rc(Ipc::ExitCode::Unavailable);
         }
-        stopDaemonProcesses(paths, true, false);
+        const int stopped = stopDaemonProcesses(paths, true, json);
+        if (stopped != 0)
+            return stopped;
         QString err;
         if (!ensureDaemonRunning(socketPath, json, &err)) {
             CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
@@ -1636,7 +1596,7 @@ int runServiceCommand(QStringList args, const AppPaths &paths, const QString &so
         const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
         const QString selfExe = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
         if (action != QStringLiteral("status") && before.unitInstalled
-            && !isOwnedServiceUnit(sc, before, daemonExe, selfExe)) {
+            && !sc.ownsUnit(before, daemonExe, selfExe)) {
             const QString owner = before.fragmentPath.isEmpty()
                 ? ServiceControl::parseExecStartExecutable(before.execStart)
                 : before.fragmentPath;
@@ -1726,67 +1686,58 @@ int runForegroundDaemon(const QString &daemonExe)
 
 int stopDaemonProcesses(const AppPaths &paths, bool quiet, bool json)
 {
-    bool confirmedRunning = false;
-    bool socketWasPresent = false;
-    const QString socketPath = Ipc::instanceSocketPath(paths.runtimeDir);
-    Ipc::IpcClient client(socketPath);
-
-    if (QFileInfo::exists(socketPath)) {
-        socketWasPresent = true;
-        QString response;
-        QString error;
-        confirmedRunning = client.sendLegacyCommand(QStringLiteral("quit"), &response, &error, 3000);
-        const QDeadlineTimer deadline(3000);
-        while (deadline.remainingTime() > 0 && QFileInfo::exists(socketPath)) {
-            QThread::msleep(100);
+    // Multiple XDG profiles can use the same binary. Only signal the original
+    // lock owner, and recheck its identity before escalating after a timeout.
+    const QString lock = paths.runtimeDir + QStringLiteral("/instance.lock");
+    const QString socket = Ipc::instanceSocketPath(paths.runtimeDir);
+    const pid_t pid = ProcessMatch::readLockFilePid(lock);
+    const QString daemon = DaemonLauncher::resolveDaemonExecutable();
+    const QString legacy = QCoreApplication::applicationFilePath();
+    const auto isOwner = [&] {
+        return pid > 1 && pid != ::getpid() && ProcessMatch::readLockFilePid(lock) == pid
+            && (ProcessMatch::pidMatchesExecutables(pid, {daemon})
+                || (ProcessMatch::pidMatchesExecutables(pid, {legacy})
+                    && ProcessMatch::findLegacyDaemons(legacy).contains(pid)));
+    };
+    if (!isOwner()) {
+        if (QFileInfo::exists(socket)) {
+            CliOutput::printError(QStringLiteral("Cannot verify the daemon owning this runtime."),
+                                  json, Ipc::ExitCode::Busy);
+            return rc(Ipc::ExitCode::Busy);
         }
-    }
-
-    const QString daemonExe = DaemonLauncher::resolveDaemonExecutable();
-    const QString selfExe = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
-    QList<pid_t> targets = matchingDaemonPids(daemonExe, selfExe);
-    if (targets.isEmpty() && !confirmedRunning && socketWasPresent
-        && QFileInfo::exists(socketPath)) {
-        if (!quiet) {
+        if (!quiet)
             CliOutput::printMessage(QStringLiteral("khat is not running."), json);
-        }
         return 0;
     }
 
-    const bool ranAnywhere = confirmedRunning || !targets.isEmpty() || socketWasPresent;
-    for (const pid_t pid : targets) {
+    const auto waitForExit = [&](int timeout) {
+        const QDeadlineTimer deadline(timeout);
+        while (isOwner() && !deadline.hasExpired())
+            QThread::msleep(50);
+    };
+    Ipc::IpcClient client(socket);
+    if (QFileInfo::exists(socket)
+        && client.sendLegacyCommand(QStringLiteral("quit"), nullptr, nullptr, 3000))
+        waitForExit(3000);
+    if (isOwner()) {
         ::kill(pid, SIGTERM);
+        waitForExit(3000);
     }
-
-    const QDeadlineTimer gracefulDeadline(3000);
-    while (!targets.isEmpty() && gracefulDeadline.remainingTime() > 0) {
-        QThread::msleep(150);
-        targets = matchingDaemonPids(daemonExe, selfExe);
-    }
-
-    int forced = 0;
-    for (const pid_t pid : targets) {
+    const bool forced = isOwner();
+    if (forced) {
         ::kill(pid, SIGKILL);
-        ++forced;
+        waitForExit(2000);
     }
-    const QDeadlineTimer killDeadline(2000);
-    while (!matchingDaemonPids(daemonExe, selfExe).isEmpty() && killDeadline.remainingTime() > 0) {
-        QThread::msleep(150);
+    if (isOwner()) {
+        CliOutput::printError(QStringLiteral("khatd did not stop."), json, Ipc::ExitCode::Error);
+        return rc(Ipc::ExitCode::Error);
     }
-
     if (!quiet) {
-        if (!ranAnywhere) {
-            CliOutput::printMessage(QStringLiteral("khat is not running."), json);
-        } else {
-            QJsonObject extra;
-            if (forced > 0) {
-                extra.insert(QStringLiteral("forceKilled"), forced);
-            }
-            CliOutput::printMessage(
-                forced > 0 ? QStringLiteral("khat stopped (force-killed %1 process(es)).").arg(forced)
-                           : QStringLiteral("khat stopped."),
-                json, extra);
-        }
+        QJsonObject extra;
+        if (forced)
+            extra.insert(QStringLiteral("forceKilled"), 1);
+        CliOutput::printMessage(forced ? QStringLiteral("khat stopped (force-killed 1 process).")
+                                       : QStringLiteral("khat stopped."), json, extra);
     }
     return 0;
 }

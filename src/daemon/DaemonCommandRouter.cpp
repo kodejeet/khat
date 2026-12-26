@@ -48,35 +48,16 @@ DaemonCommandRouter::DaemonCommandRouter(AppController *controller,
 }
 
 void DaemonCommandRouter::setOwnershipPaths(const QString &daemonExe,
-                                            const QString &unitPath,
                                             const QString &legacyCliExe)
 {
     m_expectedDaemonExe = daemonExe;
-    m_expectedUnitPath = unitPath;
     m_expectedLegacyCliExe = legacyCliExe;
 }
 
 bool DaemonCommandRouter::isOwnedUnit(const ServiceStatus &status) const
 {
-    if (!status.unitInstalled) {
-        return true;
-    }
-    if (!m_serviceControl) {
-        return false;
-    }
-    if (!m_expectedDaemonExe.isEmpty()
-        && m_serviceControl->unitMatchesExecutable(status, m_expectedDaemonExe)) {
-        return true;
-    }
-    if (!m_expectedLegacyCliExe.isEmpty()
-        && m_serviceControl->unitMatchesExecutable(status, m_expectedLegacyCliExe)) {
-        return true;
-    }
-    if (!m_expectedUnitPath.isEmpty()
-        && m_serviceControl->unitMatchesPath(status, m_expectedUnitPath)) {
-        return true;
-    }
-    return false;
+    return !status.unitInstalled || (m_serviceControl && m_serviceControl->ownsUnit(
+        status, m_expectedDaemonExe, m_expectedLegacyCliExe));
 }
 
 void DaemonCommandRouter::wireControllerSignals()

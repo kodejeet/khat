@@ -448,6 +448,64 @@ private slots:
         QVERIFY(daemon.waitForFinished(5000));
     }
 
+    void stopOnlyAffectsCurrentRuntime()
+    {
+        QTemporaryDir first;
+        QTemporaryDir second;
+        QVERIFY(first.isValid() && second.isValid());
+        const auto envA = isolatedEnv(first);
+        const auto envB = isolatedEnv(second);
+        const QString bin = QCoreApplication::applicationDirPath() + QStringLiteral("/../khatd");
+        QProcess a, b;
+        a.setProcessEnvironment(envA);
+        b.setProcessEnvironment(envB);
+        a.start(bin, {QStringLiteral("--foreground")});
+        b.start(bin, {QStringLiteral("--foreground")});
+        QVERIFY(a.waitForStarted() && b.waitForStarted());
+        const QString sockA = Ipc::instanceSocketPath(first.filePath("run/khat"));
+        const QString sockB = Ipc::instanceSocketPath(second.filePath("run/khat"));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(sockA) && QFileInfo::exists(sockB), 5000);
+        int rc = -1;
+        runCli(envA, {"--exit"}, &rc);
+        QCOMPARE(rc, 0);
+        QTRY_COMPARE(a.state(), QProcess::NotRunning);
+        QVERIFY(QFileInfo::exists(sockB));
+        const auto status = QJsonDocument::fromJson(runCli(envB, {"status", "--json"}, &rc));
+        QCOMPARE(rc, 0);
+        QVERIFY(status.object().value("daemonRunning").toBool());
+        runCli(envB, {"--exit"}, &rc);
+        QCOMPARE(rc, 0);
+        QTRY_COMPARE(b.state(), QProcess::NotRunning);
+    }
+
+    void foreignServiceRefusesStopRestartAndAutostart()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        auto env = isolatedEnv(dir);
+        const auto fake = dir.filePath("systemctl");
+        QFile f(fake);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("#!/bin/sh\n"
+                "if [ \"$2\" != show ]; then touch \"$HOME/changed\"; exit 1; fi\n"
+                "echo LoadState=loaded\necho ActiveState=active\n"
+                "echo \"FragmentPath=$UNIT\"\n"
+                "echo 'ExecStart={ path=/other/khatd ; argv[]=/other/khatd ; }'\n");
+        f.close();
+        QVERIFY(QFile::setPermissions(fake, QFile::ReadOwner | QFile::ExeOwner));
+        env.insert("PATH", dir.path() + ":/usr/bin:/bin");
+        env.insert("UNIT", QDir::cleanPath(QCoreApplication::applicationDirPath()
+                                           + "/../../../share/systemd/user/khat.service"));
+        int rc = -1;
+        for (const auto &args : {QStringList{"service", "stop"},
+                                 QStringList{"service", "restart"},
+                                 QStringList{"service", "autostart", "disable"}}) {
+            runCli(env, args, &rc);
+            QCOMPARE(rc, static_cast<int>(Ipc::ExitCode::Busy));
+        }
+        QVERIFY(!QFileInfo::exists(dir.filePath("changed")));
+    }
+
     void statusDoesNotBlockOnSlowSystemctl()
     {
         QTemporaryDir dir;
