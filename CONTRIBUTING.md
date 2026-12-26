@@ -32,6 +32,26 @@ Full setup of a Google OAuth client is documented in
 Desktop OAuth client file at `~/.config/khat/oauth-client.json` before the app
 contacts Gmail.
 
+### Test a local installation
+
+Run one launch command from the repository root with Python 3, without sudo.
+On `main`, each command installs the full app under `~/.local` and selects
+what to launch. On `feat/modular-frontends`, it also selects which frontends
+to install.
+
+```sh
+./test-local gui      # GUI only
+./test-local cli      # CLI only (background checker on main)
+./test-local both     # GUI + CLI
+
+./test-local reset    # Back up and clear local user data
+./test-local restore  # Restore the latest backup
+```
+
+Reset and restore stop khat and leave it stopped. They cover account settings,
+the optional OAuth client file and sync history. Keyring tokens and Google
+permissions stay unchanged. Run a launch command again to resume testing.
+
 ## Pull requests
 
 - Keep one logical change per pull request; describe *why*, not just *what*.
