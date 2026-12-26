@@ -57,6 +57,19 @@ jobs:
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           dbus-run-session -- ctest --test-dir build --timeout 90 --output-on-failure
           dbus-run-session -- ./build/tests/khat-benchmark
+      - name: Render Settings with sample accounts
+        if: matrix.profile == 'both'
+        env:
+          KHAT_SCREENSHOT_DIR: screenshots
+          QT_SCALE_FACTOR: '2'
+        run: ./build/tests/test-settings-window renderSettings
+      - uses: actions/upload-artifact@v4
+        if: matrix.profile == 'both'
+        with:
+          name: settings-screenshots
+          path: screenshots/khat-settings-*.png
+          if-no-files-found: error
+          retention-days: 7
       - name: Check staged binaries (${{ matrix.profile }})
         run: |
           cmake --install build --strip

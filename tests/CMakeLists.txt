@@ -25,6 +25,7 @@ if(KHAT_BUILD_GUI)
     add_khat_test(test-app-controller test_app_controller.cpp)
     add_khat_test(test-icon-assets test_icon_assets.cpp)
     target_link_libraries(test-settings-window PRIVATE khat_ui)
+    target_compile_definitions(test-settings-window PRIVATE KHAT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     target_link_libraries(test-app-controller PRIVATE khat_ui)
     target_link_libraries(test-icon-assets PRIVATE Qt6::Widgets)
     target_compile_definitions(test-icon-assets PRIVATE

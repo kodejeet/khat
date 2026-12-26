@@ -2,6 +2,11 @@
 #include "auth/AccessTokenProvider.h"
 #include "ui/AccountDialogs.h"
 #include "ui/SettingsWindow.h"
+#include "ui/SettingsStyle.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QLocale>
 
 #include <QAction>
 #include <QButtonGroup>
@@ -26,6 +31,7 @@ class TestSettingsWindow : public QObject
     Q_OBJECT
 
 private slots:
+    void renderSettings();
     void darkNavigationAndControls();
     void repeatedSnapshotsAndRejectedEdits();
     void accountListTransitions();
@@ -731,6 +737,73 @@ void TestSettingsWindow::concurrentSnapshotUpdateDuringModalDialogs()
     removeBtn->click();
     QCOMPARE(commands.count(), 0);
     QVERIFY(errorLabel->text().contains(QStringLiteral("already removed")));
+}
+
+// Exercise the real widgets without starting a daemon or opening a user profile.
+// Set KHAT_SCREENSHOT_DIR to keep the PNGs for the manual and website.
+void TestSettingsWindow::renderSettings()
+{
+    const auto output = qEnvironmentVariable("KHAT_SCREENSHOT_DIR");
+    if (!output.isEmpty()) {
+        QVERIFY(QDir().mkpath(output));
+        QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+        QApplication::setStyle("Fusion");
+        QApplication::setPalette(SettingsStyle::darkPalette());
+        auto font = QApplication::font();
+        font.setPointSizeF(10.5);
+        SettingsStyle::applyCleanFont(font);
+        QApplication::setFont(font);
+    }
+    const auto capture = [&](QWidget &widget, const QString &name) {
+        QCoreApplication::processEvents();
+        const auto pixmap = widget.grab();
+        QVERIFY(!pixmap.isNull());
+        if (!output.isEmpty())
+            QVERIFY(pixmap.save(QDir(output).filePath("khat-settings-" + name + ".png")));
+    };
+
+    auto config = defaultAppConfig();
+    config.accounts = {AccountConfig{"work", "studio@example.com", "Design Studio", true,
+                                     "projects/khat-demo/topics/studio",
+                                     "projects/khat-demo/subscriptions/studio-sub"},
+                       AccountConfig{"home", "alex@example.com", "Alex Morgan", true},
+                       AccountConfig{"notes", "notes@example.com", "Reading List", false}};
+    config.notifications.pollIntervalMinutes = 30;
+    const qint64 last = QDateTime(QDate(2026, 12, 12), QTime(9, 15)).toSecsSinceEpoch();
+    const QJsonArray states{
+        QJsonObject{{"id", "work"}, {"last", last}, {"push", "Listening"},
+                    {"authorized", true}},
+        QJsonObject{{"id", "home"}, {"last", last - 240}, {"nextDue", last + 1560}},
+    };
+    const QJsonObject snapshot{
+        {"version", 1}, {"config", appConfigToJson(config)}, {"states", states},
+        {"running", true}, {"connection", "Online"}, {"online", true},
+        {"next", last + 1560}, {"push", "Listening"}, {"hasCli", true}, {"hasGui", true},
+        {"autostart", QJsonObject{{"available", true}, {"installed", true}, {"enabled", true}}},
+        {"oauthClient", QJsonObject{{"source", "built-in"}, {"valid", true}}}};
+
+    const auto oldIcon = QApplication::windowIcon();
+    QApplication::setWindowIcon(QIcon(QStringLiteral(KHAT_SOURCE_DIR "/assets/icons/khat-256.png")));
+    SettingsWindow window;
+    QApplication::setWindowIcon(oldIcon);
+    QVERIFY(window.applySnapshot(snapshot));
+    window.resize(940, 716);
+    window.show();
+    auto *nav = window.findChild<QButtonGroup *>();
+    auto *pages = window.findChild<QStackedWidget *>();
+    QVERIFY(nav && pages);
+    int index = 0;
+    for (const auto &name : {"accounts", "notifications", "status", "system"}) {
+        QVERIFY(nav->button(index));
+        nav->button(index)->click();
+        QCOMPARE(pages->currentIndex(), index);
+        capture(window, name);
+        ++index;
+    }
+    AccountDialogs::AccountEditDialog edit(config.accounts.first(), &window);
+    edit.resize(520, edit.sizeHint().height());
+    edit.show();
+    capture(edit, "edit");
 }
 
 QTEST_MAIN(TestSettingsWindow)
