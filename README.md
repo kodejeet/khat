@@ -12,6 +12,7 @@ instead of waiting for the search index to catch up.</p>
 <p align="center">
   <a href="https://kodejeet.github.io/khat/">Website</a> ·
   <a href="https://github.com/kodejeet/kodejeet.github.io">Website repo</a> ·
+  <a href="docs/user-guide.md">User guide</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#install">Installation</a> ·
   <a href="#connect-your-gmail-account">Connect your account</a> ·
@@ -22,14 +23,18 @@ instead of waiting for the search index to catch up.</p>
 </p>
 
 <p align="center">
-  <img src="site/assets/screenshots/khat-settings-accounts.png" alt="Accounts in khat Settings on GNOME, showing a synced Gmail account" width="800">
+  <img src="site/assets/screenshots/khat-settings-accounts.png" alt="Accounts in khat Settings with three sample inboxes" width="800">
 </p>
 
 <p align="center">
-  <img src="site/assets/screenshots/khat-settings-notifications.png" alt="Notification switches and a 10-minute check interval" width="394">&nbsp;&nbsp;&nbsp;<img src="site/assets/screenshots/khat-settings-status.png" alt="Status showing the Pub/Sub listener, last sync and next check" width="394">
+  <img src="site/assets/screenshots/khat-settings-notifications.png" alt="Notification preferences and a 30-minute check interval" width="394">&nbsp;&nbsp;&nbsp;<img src="site/assets/screenshots/khat-settings-status.png" alt="Status showing the Pub/Sub listener, last sync and next check" width="394">
 </p>
 
-<p align="center"><sub>khat Settings on GNOME with a demo email address.</sub></p>
+<p align="center">
+  <a href="docs/user-guide.md#system"><img src="site/assets/screenshots/khat-settings-system.png" alt="System controls and installed profile" width="394"></a>&nbsp;&nbsp;&nbsp;<a href="docs/user-guide.md#edit-an-account"><img src="site/assets/screenshots/khat-settings-edit.png" alt="Account editor and optional Pub/Sub settings" width="376"></a>
+</p>
+
+<p align="center"><sub>Modular build with sample accounts · <a href="docs/user-guide.md">Open the illustrated user guide</a></sub></p>
 
 <p align="center">
   <a href="https://github.com/kodejeet/khat/releases"><img src="https://img.shields.io/github/v/release/kodejeet/khat" alt="Release: v0.1.32"></a>
@@ -72,12 +77,17 @@ Details of the internals: [docs/architecture.md](docs/architecture.md).
 
 ## Install
 
-Per-user install, no root required — builds the latest stable release from
-source and starts the systemd user service:
+The website installer follows the latest stable release. The modular Settings
+pages and CLI commands shown here require the modular build. The older
+v0.1.32 release predates the profile selector.
 
 ```sh
 curl -fsSL https://kodejeet.github.io/khat/install | bash
-# Or pick a profile directly:
+```
+
+To try the modular build, run one installer command from this checkout.
+
+```sh
 ./install.sh --cli      # lightweight CLI only (no QtGui/QtWidgets required)
 ./install.sh --gui      # graphical interface only
 ./install.sh --both     # CLI and GUI (default)
@@ -89,24 +99,25 @@ Public website and policies: <https://kodejeet.github.io/khat/>.
 <summary>Requirements and alternatives</summary>
 
 - Ubuntu 24.10 or newer (Qt 6.5+; tested on Ubuntu 26.04 LTS). The script
-  installs to `~/.local` and needs `build-essential`, `cmake`, and
-  `qt6-base-dev`; it points out the package install if anything is missing.
+  installs to `~/.local`. See the [installation guide](docs/installation.md)
+  for build dependencies, the SQLite plugin and desktop requirements.
 - Git checkout alternative:
 
   ```sh
-  git clone https://github.com/kodejeet/khat.git
+  git clone --branch feat/modular-frontends https://github.com/kodejeet/khat.git
   cd khat
   ./install.sh
   ```
 
-- Remove again anytime:
+- To uninstall, run the following from the same checkout.
 
   ```sh
-  curl -fsSL https://github.com/kodejeet/khat/raw/main/uninstall.sh | bash
+  ./uninstall.sh
   ```
 
-  (your configured accounts survive a plain uninstall; add `--purge` to erase
-  configuration and state as well)
+  A plain uninstall keeps accounts and settings. See the
+  [removal guide](docs/installation.md#9-remove-the-application-completely)
+  to disconnect Google or purge local state.
 
 - Website and policies: <https://kodejeet.github.io/khat/> ·
   [Privacy](https://kodejeet.github.io/khat/privacy.html) ·
@@ -119,15 +130,10 @@ Public website and policies: <https://kodejeet.github.io/khat/>.
 No Google Cloud project or OAuth client file is required: khat includes its own
 Google Desktop OAuth client.
 
-1. Start khat and open Settings:
-
-   ```sh
-   ~/.local/bin/khat --settings
-   ```
-
-2. Choose **Accounts → Add Account...** and complete Google's consent screen in
-   your browser. khat requests read-only Gmail access with PKCE and stores the
-   refresh token in the GNOME Keyring.
+Open **khat** from Applications or run `~/.local/bin/khat-settings`, then choose
+**Accounts → Add Account…**. For CLI-only installs, run `khat account add`.
+Finish signing in through your browser. khat uses PKCE and stores the refresh
+token in GNOME Keyring. The first sync records existing mail silently.
 
 Google has not yet verified khat. You may see its “unverified
 app” warning, and Testing-mode projects can expire authorizations after seven
@@ -152,10 +158,10 @@ khat privacy [--open]           # privacy summary and documentation links
 
 # Backward-compatible flags:
 khat --settings       # open or focus the single Settings window
-khat --close-settings # close only the window and keep checking mail
+khat --close-settings # close Settings, respecting Run in background
 khat --background     # start detached khatd (--foreground execs khatd --foreground)
 khat --check-now      # tell khatd to check and notify immediately
-khat --exit           # stop khatd (and any legacy khat daemon) for this user
+khat --exit           # stop the checker in this runtime directory
 ```
 
 Settings uses a unified borderless dark charcoal theme with a sidebar for
@@ -172,6 +178,7 @@ See `man khat` for full CLI documentation.
 
 ## Documentation
 
+- [Illustrated user guide](docs/user-guide.md) — first sync, account editing, test alerts, background settings and CLI shortcuts
 - [Architecture and internals](docs/architecture.md) — modules, sync/auth
   pipeline, storage schema, and the test strategy
 - [Install, run, and remove](docs/installation.md) — manual build, per-user

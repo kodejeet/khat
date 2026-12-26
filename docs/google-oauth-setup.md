@@ -433,26 +433,21 @@ a different project from its topic.
    `gmail-api-push@system.gserviceaccount.com` the **Pub/Sub Publisher** role
    on that topic only. Do not reuse a topic or subscription for another
    mailbox, device, or user.
-3. Stop the service with `systemctl --user stop khat`. Add the following fields
-   inside the existing account object in `~/.config/khat/config.json`, replacing
-   the project ID with your own. Leave the OAuth client file unchanged.
+3. Select the mailbox in **Accounts → Edit…**. Enter the full **Pub/Sub topic**
+   and **Pub/Sub subscription** paths and choose **Save**. If the pull
+   subscription is named `<topic-name>-sub`, leave its field blank. To use
+   the CLI, replace the address and project ID in this example.
 
-   ```json
-   "pubsub_topic": "projects/your-project-id/topics/khat-gmail-a",
-   "pubsub_subscription": "projects/your-project-id/subscriptions/khat-gmail-a-sub"
+   ```sh
+   khat account pubsub set studio@example.com --topic projects/your-project-id/topics/khat-gmail-a
    ```
 
-   `pubsub_subscription` is optional when the subscription is named
-   `<topic-name>-sub` in the same project; khat derives that name from the
-   topic when the field is omitted. Keep the account's existing fields,
-   including its ID and email address. An invalid, shared, or cross-project
-   resource is rejected as a configuration error.
-4. Run `systemctl --user start khat` and open **Settings → Accounts → Reauthorize**.
+4. Choose **Accounts → Reauthorize…** or run `khat account reauthorize studio@example.com`.
    Grant both Gmail read-only and `https://www.googleapis.com/auth/pubsub`.
    The Pub/Sub scope permits management actions subject to the user's Cloud
    permissions. Khat uses it for pull and acknowledgement only. No service
    account key, public webhook, gcloud process, or additional daemon is needed.
-5. Check **Settings → Status**. Look for **Pub/Sub · Listening**. The user
+5. Check **Settings → Status**. Look for **Listening** in the **Pub/Sub** row. The user
    service journal records the first acknowledged event's timing. A new watch
    produces a startup event even without new mail. This measures the route from
    Google publication to acknowledgement. Actual mail delivery also includes

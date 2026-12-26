@@ -167,8 +167,9 @@ Start \fBkhatd\fP (via \fBsystemctl \-\-user start khat.service\fP when enabled
 and matching the installed binary, otherwise detached).
 .TP
 .B service stop [\-\-json] | quit [\-\-json]
-Stop the systemd service (if active and owned by this installation) and any
-matching \fBkhatd\fP or legacy \fBkhat \-\-background\fP process.
+Stop the owned systemd service if active, then stop the checker in the
+current runtime directory. An active unit owned by another installation
+returns exit code 7.
 .TP
 .B service restart [\-\-json]
 Restart the background daemon.
@@ -211,7 +212,8 @@ Print version, installed profile, and IPC protocol version.
 Open the Settings window (exit 8 if the GUI frontend is not installed).
 .TP
 .B \-\-close\-settings
-Close Settings without stopping or starting \fBkhatd\fP.
+Close Settings without starting a daemon. If \fBrun_in_background\fP is
+disabled, closing Settings also stops the checker after account cleanup.
 .TP
 .BR \-b ", " \-\-background
 Start the detached \fBkhatd\fP daemon (or report the running PID).
@@ -223,8 +225,8 @@ With \fB\-\-background\fP: exec \fBkhatd \-\-foreground\fP.
 Request an immediate mail check.
 .TP
 .BR \-e ", " \-\-exit
-Stop \fBkhatd\fP and any legacy \fBkhat \-\-background\fP process owned by the
-current user and matching the installed executable path.
+Stop the checker identified by the current runtime lock and executable path.
+Other runtime directories are left alone.
 .TP
 .BR \-h ", " \-\-help
 Show help and exit.

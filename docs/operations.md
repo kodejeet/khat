@@ -197,12 +197,15 @@ store.
 
 ## Status and logs
 
-The **Status** tab shows the last successful synchronization, next scheduled
-check, online/offline state, and the last synchronization error. These values
-come from the scheduler and persisted account state and survive restarts.
+The [Status page](user-guide.md#status) shows the most recent successful
+sync, next check, connectivity, Pub/Sub, backoff failures and per-account
+schedules. Account history persists across restarts. Current connectivity
+and scheduling are recomputed when the checker starts.
 
-The accounts list shows per-account synchronization status and the persisted
-last error. Closing the settings window does not stop polling.
+Closing Settings leaves the checker running only when **Run in background**
+is on. **Start at login** controls a separate systemd preference. Use
+**Notifications → Send test** to isolate desktop delivery from Gmail sync.
+On **System**, **Copy** copies the command for following the user service log.
 
 For the systemd service:
 
@@ -448,3 +451,18 @@ application's runtime files.
 - [OAuth verification and public distribution](oauth-verification.md)
 - [Notifications and Do Not Disturb](notifications-and-dnd.md)
 - [Architecture and internals](architecture.md)
+
+## Refresh the Settings screenshots
+
+Build with `KHAT_BUILD_GUI=ON` and `BUILD_TESTING=ON`. From the source root,
+run the Settings test with a separate output directory.
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 KHAT_SCREENSHOT_DIR=build/screenshots \
+  ./build/tests/test-settings-window renderSettings
+```
+
+The test renders the real Qt widgets with fixed example addresses and times.
+It does not attach to a running checker. Inspect the five PNGs before replacing
+the matching files in `site/assets/screenshots`. The combined CI build also
+provides these files in the `settings-screenshots` artifact.
