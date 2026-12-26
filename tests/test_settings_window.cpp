@@ -801,14 +801,25 @@ void TestSettingsWindow::renderSettings()
     SettingsWindow window;
     QApplication::setWindowIcon(oldIcon);
     QVERIFY(window.applySnapshot(snapshot));
-    window.resize(940, 716);
     window.show();
+    auto *editButton = window.findChild<QPushButton *>("accountEditButton");
+    auto *removeButton = window.findChild<QPushButton *>("removeAccountButton");
+    auto *tree = window.findChild<QTreeWidget *>("accountsTree");
+    QVERIFY(editButton && removeButton && tree);
+    QVERIFY(tree->topLevelItem(0)->toolTip(1).contains("Listening"));
+    window.resize(window.minimumSize());
+    QCoreApplication::processEvents();
+    QVERIFY(removeButton->y() > editButton->y());
+    window.resize(940, 660);
+    QCoreApplication::processEvents();
+    QCOMPARE(removeButton->y(), editButton->y());
     auto *nav = window.findChild<QButtonGroup *>();
     auto *pages = window.findChild<QStackedWidget *>();
     QVERIFY(nav && pages);
     int index = 0;
     for (const auto &name : {"accounts", "notifications", "status", "system"}) {
         QVERIFY(nav->button(index));
+        nav->button(index)->setFocus(Qt::TabFocusReason);
         nav->button(index)->click();
         QCOMPARE(pages->currentIndex(), index);
         capture(window, name);

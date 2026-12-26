@@ -7,6 +7,7 @@
 
 #include <functional>
 
+class QBoxLayout;
 class QCheckBox;
 class QLabel;
 class QLineEdit;
@@ -63,6 +64,7 @@ private:
     void buildUi();
     void setupWindowChrome();
     void updateResizeGrips();
+    void updateAccountLayout();
     void showWindowMenu(const QPoint &globalPos);
     QWidget *buildAccountsPage();
     QWidget *buildNotificationsPage();
@@ -83,6 +85,7 @@ private:
 
     QLabel *m_networkState = nullptr;
     QWidget *m_emptyAccounts = nullptr;
+    QBoxLayout *m_accountActions = nullptr;
     QTreeWidget *m_accounts = nullptr;
     QPushButton *m_addAccount = nullptr;
     QPushButton *m_cancelAuth = nullptr;

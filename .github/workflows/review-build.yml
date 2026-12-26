@@ -57,6 +57,12 @@ jobs:
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           dbus-run-session -- ctest --test-dir build --timeout 90 --output-on-failure
           dbus-run-session -- ./build/tests/khat-benchmark
+      - name: Check Settings navigation and layout at fractional scales
+        if: matrix.profile == 'both'
+        run: |
+          for scale in 1.25 1.5 1.75 2; do
+            QT_SCALE_FACTOR="$scale" ./build/tests/test-settings-window darkNavigationAndControls renderSettings
+          done
       - name: Render Settings with sample accounts
         if: matrix.profile == 'both'
         env:
@@ -91,7 +97,7 @@ jobs:
         if: matrix.profile == 'both'
         run: |
           cmp install.sh site/install
-          bash -n install.sh uninstall.sh site/install
+          for script in install.sh uninstall.sh site/install; do bash -n "$script"; done
           SPACED="$PWD/khat space 100%"
           cmake -S . -B build-spaced -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
             -DKHAT_BUILD_CLI=ON -DKHAT_BUILD_GUI=ON -DCMAKE_INSTALL_PREFIX="$SPACED"

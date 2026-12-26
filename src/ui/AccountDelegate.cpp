@@ -135,7 +135,10 @@ void AccountDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
     const qreal center = card.center().y() + yShift;
     const int lineHeight = option.fontMetrics.height() + 2;
     const int align = (account ? Qt::AlignLeft : Qt::AlignRight) | Qt::AlignVCenter;
-    QRectF first = card.adjusted(account ? 66.0 : 4.0, 0.0, account ? -6.0 : -18.0, 0.0);
+    // The card extends beyond the cell to join its two halves. Text must
+    // elide inside the actual clip, especially on narrow and fractional displays.
+    QRectF first = card.intersected(QRectF(option.rect)).adjusted(
+        account ? 66.0 : 4.0, 0.0, account ? -6.0 : -18.0, 0.0);
     first.setHeight(lineHeight);
     first.moveTop(snapPx(center - (detail.isEmpty() ? lineHeight / 2.0 : lineHeight), dpr));
 

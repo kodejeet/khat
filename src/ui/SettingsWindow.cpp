@@ -404,6 +404,19 @@ void SettingsWindow::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
     updateResizeGrips();
+    updateAccountLayout();
+}
+
+void SettingsWindow::updateAccountLayout()
+{
+    if (!m_accountActions || !m_accounts || m_accounts->isHidden())
+        return;
+    const int required = m_accountActions->itemAt(0)->sizeHint().width()
+        + m_accountActions->itemAt(1)->sizeHint().width() + m_accountActions->spacing();
+    // Leave room for page margins and a vertical scroll bar.
+    const bool wide = width() - kSidebarWidth - 80 >= required;
+    m_accountActions->setDirection(wide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    m_accountActions->setStretch(1, wide ? 1 : 0);
 }
 
 void SettingsWindow::changeEvent(QEvent *event)
@@ -720,7 +733,7 @@ QWidget *SettingsWindow::buildAccountsPage()
     layout->addWidget(m_accounts, 1);
 
     auto *actionsRow1 = new QHBoxLayout;
-    actionsRow1->setContentsMargins(0, 6, 0, 0);
+    layout->addSpacing(6);
     actionsRow1->setSpacing(8);
     m_editAccount = new ActionButton(ActionButton::Role::Secondary,
                                      icon(Symbol::Edit, SettingsStyle::secondaryText),
@@ -737,11 +750,7 @@ QWidget *SettingsWindow::buildAccountsPage()
         button->hide();
         actionsRow1->addWidget(button);
     }
-    actionsRow1->addStretch();
-    layout->addLayout(actionsRow1);
-
     auto *actionsRow2 = new QHBoxLayout;
-    actionsRow2->setContentsMargins(0, 4, 0, 0);
     actionsRow2->setSpacing(8);
     m_reauthorize = new ActionButton(ActionButton::Role::Secondary,
                                      icon(Symbol::Refresh, SettingsStyle::secondaryText),
@@ -757,7 +766,11 @@ QWidget *SettingsWindow::buildAccountsPage()
         actionsRow2->addWidget(button);
     }
     actionsRow2->insertStretch(1);
-    layout->addLayout(actionsRow2);
+    m_accountActions = new QBoxLayout(QBoxLayout::TopToBottom);
+    m_accountActions->setSpacing(8);
+    m_accountActions->addLayout(actionsRow1);
+    m_accountActions->addLayout(actionsRow2);
+    layout->addLayout(m_accountActions);
     layout->addStretch();
 
     auto *privacyRow = new QHBoxLayout;
@@ -1333,9 +1346,6 @@ void SettingsWindow::populateAccounts()
         } else if (last > 0) {
             status = QStringLiteral("Synced");
             detail = formatEpoch(last);
-            if (!push.isEmpty()) {
-                detail += QStringLiteral(" · ") + push;
-            }
             color = SettingsStyle::accent;
         } else if (state.value("baseline").toBool()) {
             status = QStringLiteral("Baseline ready");
@@ -1349,7 +1359,10 @@ void SettingsWindow::populateAccounts()
         item->setData(1, AccountDelegate::Title, status);
         item->setData(1, AccountDelegate::Detail, detail);
         item->setForeground(1, QColor(color));
-        item->setToolTip(1, QStringLiteral("<qt>%1</qt>").arg(item->text(1).toHtmlEscaped()));
+        QString statusTip = item->text(1);
+        if (account.enabled && last > 0 && !push.isEmpty())
+            statusTip += QStringLiteral(" · Pub/Sub · ") + push;
+        item->setToolTip(1, QStringLiteral("<qt>%1</qt>").arg(statusTip.toHtmlEscaped()));
         if (account.id == previousId) {
             selectedItem = item;
         }
@@ -1362,6 +1375,7 @@ void SettingsWindow::populateAccounts()
         if (btn)
             btn->setVisible(count > 0);
     }
+    updateAccountLayout();
     if (count > 0) {
         const int height = m_accounts->sizeHintForRow(0);
         m_accounts->setMinimumHeight(height);
