@@ -1,26 +1,28 @@
-<h1 align="center">khat</h1>
-
 <p align="center">
   <img src="assets/icons/icon-square.png" alt="khat icon" width="140" />
 </p>
 
-<p align="center"><b>Know your inboxes without opening a browser.</b> khat sits
-quietly in the GNOME session with <b>multi-account support</b>, delivering native
-desktop notifications for new Gmail mail across every connected account —
-instantly on demand, because checks read Google's history feed instead of
-waiting for the search index to catch up.</p>
+<h1 align="center">khat</h1>
 
 <p align="center">
-  <a href="https://kodejeet.github.io/khat/">Website</a> ·
-  <a href="https://github.com/kodejeet/kodejeet.github.io">Website repo</a> ·
-  <a href="docs/user-guide.md">User guide</a> ·
-  <a href="#install">Installation</a> ·
-  <a href="#how-it-works">How it works</a> ·
-  <a href="#connect-your-gmail-account">Connect your account</a> ·
-  <a href="#usage">Usage</a> ·
-  <a href="#security-and-privacy">Security &amp; Privacy</a> ·
-  <a href="#documentation">Documentation</a> ·
-  <a href="#contributing">Contributing</a>
+  <b>Your inboxes, native and quiet.</b><br>
+  A lightweight multi-account Gmail notifier (daemon + GUI) that sits in the background on Linux GNOME.
+</p>
+
+<p align="center">
+  <a href="https://github.com/kodejeet/khat/releases"><img src="https://img.shields.io/github/v/release/kodejeet/khat" alt="Release: v0.1.32"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
+  <img src="https://img.shields.io/badge/platform-Linux%20GNOME-blue.svg" alt="Platform: Linux GNOME">
+  <img src="https://img.shields.io/badge/Qt-6.5%2B-41CD52.svg" alt="Qt 6.5 or newer">
+  <img src="https://img.shields.io/badge/Ubuntu-24.10%2B-E95420.svg" alt="Ubuntu 24.10 or newer">
+</p>
+
+<p align="center">
+  <a href="https://kodejeet.github.io/khat/"><img src="https://img.shields.io/badge/Website-2f855a?style=flat" alt="Website"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/Install-1f6feb?style=flat" alt="Installation"></a>
+  <a href="docs/user-guide.md"><img src="https://img.shields.io/badge/User%20Guide-4b5563?style=flat" alt="User guide"></a>
+  <a href="#connect-your-gmail-account"><img src="https://img.shields.io/badge/Connect%20Account-3b82f6?style=flat" alt="Connect your account"></a>
+  <a href="#usage"><img src="https://img.shields.io/badge/Usage-6e7681?style=flat" alt="Usage"></a>
 </p>
 
 <p align="center">
@@ -38,11 +40,11 @@ waiting for the search index to catch up.</p>
 <p align="center"><sub>Modular build with sample accounts · <a href="docs/user-guide.md">Open the illustrated user guide</a></sub></p>
 
 <p align="center">
-  <a href="https://github.com/kodejeet/khat/releases"><img src="https://img.shields.io/github/v/release/kodejeet/khat" alt="Release: v0.1.32"></a>
-  <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
-  <img src="https://img.shields.io/badge/platform-Linux%20GNOME-blue.svg" alt="Platform: Linux GNOME">
-  <img src="https://img.shields.io/badge/Qt-6.5%2B-41CD52.svg" alt="Qt 6.5 or newer">
-  <img src="https://img.shields.io/badge/Ubuntu-24.10%2B-E95420.svg" alt="Ubuntu 24.10 or newer">
+  <a href="https://github.com/kodejeet/kodejeet.github.io">Website repo</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#security-and-privacy">Security &amp; Privacy</a> ·
+  <a href="#documentation">Documentation</a> ·
+  <a href="#contributing">Contributing</a>
 </p>
 
 - **Small and native** — a single headless C++/Qt 6 daemon (`khatd`) with
