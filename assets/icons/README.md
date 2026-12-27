@@ -1,14 +1,20 @@
-# Application icon assets
+# Khat application icons
 
-`icon.png` is the 2000x2000 source artwork. Generated files:
+A dark olive swallow and three postmark lines sit on a warm beige stamp. The rounded tile uses transparent corners.
 
-- `khat-16.png` through `khat-1024.png` — PNG size ladder
-  used by the hicolor theme installation
-- `khat.ico` — multi-resolution Windows icon (16, 24, 32, 48, 64, 128,
-  and 256 pixels)
-- `khat.icns` — macOS icon container with the standard resolution set
-  up to 1024 pixels
+## Artwork
 
-Regenerate every variant after changing `icon.png` (the icon generator script
-is part of the maintainer's local tooling, not this repository; the committed
-PNG files and the build do not require it):
+- `icon.png` is the 2000 × 2000 rounded PNG.
+- `icon-square.png` is the 2000 × 2000 full-bleed PNG for the project README and surfaces that apply their own mask.
+
+Both 2000 px exports are enlarged from the same 1254 × 1254 artwork. The smaller PNGs are rendered directly from that artwork with antialiased corners at each size.
+
+## Platform icons
+
+- The ten `khat-<size>.png` files cover 16, 22, 24, 32, 48, 64, 128, 256, 512 and 1024 px. Khat uses the first nine in its Qt resources and Linux hicolor installation.
+- `khat.ico` contains 16, 24, 32, 48, 64, 128 and 256 px Windows icons with alpha transparency.
+- `khat.icns` contains macOS icons at standard and Retina resolutions through 1024 px.
+
+## Use in Khat
+
+Copy this set into `assets/icons/` in the Khat checkout, preserving the filenames. Rebuild the GUI to pick up the embedded icons. Reinstall the application to update the installed desktop icons.
