@@ -1,0 +1,85 @@
+name: khat
+base: core24
+adopt-info: khat
+summary: Native Gmail inbox notifications for Linux GNOME
+description: |
+  khat sits quietly in the GNOME session with multi-account support,
+  delivering native desktop notifications for new Gmail mail across every
+  connected account without opening a browser.
+
+  Checks read Gmail's incremental history feed instead of waiting for the
+  search index to catch up. Only sender, subject, and a short snippet are
+  requested using read-only OAuth (gmail.readonly), with refresh tokens
+  stored in GNOME Keyring / Secret Service.
+
+grade: stable
+confinement: strict
+license: GPL-3.0-or-later
+website: https://kodejeet.github.io/khat/
+source-code: https://github.com/kodejeet/khat
+issues: https://github.com/kodejeet/khat/issues
+contact: https://kodejeet.github.io/khat/support.html
+
+platforms:
+  amd64:
+
+apps:
+  khat:
+    extensions: [kde-neon-qt6]
+    command: usr/bin/khat-snap-launch
+    common-id: io.github.kodejeet.khat
+    desktop: usr/share/applications/io.github.kodejeet.khat.desktop
+    plugs:
+      - network
+      - network-bind
+      - password-manager-service
+      - login-session-observe
+
+parts:
+  khat:
+    plugin: cmake
+    source: .
+    source-type: local
+    parse-info:
+      - usr/share/metainfo/io.github.kodejeet.khat.metainfo.xml
+    cmake-parameters:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_TESTING=OFF
+      - -DCMAKE_INSTALL_PREFIX=/usr
+    override-build: |
+      craftctl default
+      ver="$(sed -n 's/^project(khat VERSION \([^ )]*\).*/\1/p' "$CRAFT_PART_SRC/CMakeLists.txt" | head -n 1)"
+      craftctl set version="${ver:-0.1.32}"
+
+      # Launch Settings window on both legacy (v0.1.32) and modular builds.
+      mkdir -p "$CRAFT_PART_INSTALL/usr/bin"
+      cat > "$CRAFT_PART_INSTALL/usr/bin/khat-snap-launch" <<'EOF'
+      #!/bin/sh
+      if [ -x "$SNAP/usr/libexec/khat/khatd" ] && [ -x "$SNAP/usr/bin/khat-settings" ]; then
+        exec "$SNAP/usr/bin/khat-settings" "$@"
+      fi
+      exec "$SNAP/usr/bin/khat" --settings "$@"
+      EOF
+      chmod 0755 "$CRAFT_PART_INSTALL/usr/bin/khat-snap-launch"
+
+      # Install reverse-DNS desktop entry, icon references, and metainfo.
+      desktop_src="$CRAFT_PART_INSTALL/usr/share/applications/khat.desktop"
+      desktop_dst="$CRAFT_PART_INSTALL/usr/share/applications/io.github.kodejeet.khat.desktop"
+      if [ -f "$desktop_src" ]; then
+        cp "$desktop_src" "$desktop_dst"
+        rm -f "$desktop_src"
+        sed -i 's|^Exec=.*|Exec=khat|; s|^TryExec=.*|TryExec=khat|; s|^Icon=khat$|Icon=io.github.kodejeet.khat|' "$desktop_dst"
+      fi
+      for icon in "$CRAFT_PART_INSTALL"/usr/share/icons/hicolor/*/apps/khat.png; do
+        [ -f "$icon" ] || continue
+        mv "$icon" "${icon%khat.png}io.github.kodejeet.khat.png"
+      done
+      if [ -f "$CRAFT_PART_SRC/data/io.github.kodejeet.khat.metainfo.xml" ]; then
+        install -Dm644 "$CRAFT_PART_SRC/data/io.github.kodejeet.khat.metainfo.xml" \
+          "$CRAFT_PART_INSTALL/usr/share/metainfo/io.github.kodejeet.khat.metainfo.xml"
+      fi
+      rm -rf "$CRAFT_PART_INSTALL/usr/share/systemd"
+    prime:
+      - -usr/include
+      - -usr/lib/*/cmake
+      - -usr/share/man

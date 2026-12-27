@@ -1,0 +1,58 @@
+app-id: io.github.kodejeet.khat
+runtime: org.kde.Platform
+runtime-version: '6.11'
+sdk: org.kde.Sdk
+command: khat
+
+finish-args:
+  # Gmail OAuth, Gmail API, and optional Pub/Sub over HTTPS.
+  - --share=network
+  # X11/Wayland shared memory.
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Native desktop notifications.
+  - --talk-name=org.freedesktop.Notifications
+  # Store OAuth refresh tokens in GNOME Keyring / Secret Service.
+  - --talk-name=org.freedesktop.secrets
+  # Suspend/resume awareness via systemd-logind PrepareForSleep.
+  - --system-talk-name=org.freedesktop.login1
+
+modules:
+  - name: khat
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_TESTING=OFF
+    sources:
+      - type: archive
+        url: https://github.com/kodejeet/khat/archive/refs/tags/v0.1.32.tar.gz
+        sha256: 45a88228078849da68b49df2de34be9a13d3abf1f41a0522d04011f7051cb81a
+      - type: file
+        path: ../../data/io.github.kodejeet.khat.metainfo.xml
+    post-install:
+      # Rename desktop entry and icons to match the reverse-DNS Flatpak app-id.
+      - |
+        set -eu
+        desktop_src="/app/share/applications/khat.desktop"
+        desktop_dst="/app/share/applications/io.github.kodejeet.khat.desktop"
+        if [ -f "$desktop_src" ]; then
+          cp "$desktop_src" "$desktop_dst"
+          rm -f "$desktop_src"
+          if [ -f /app/libexec/khat/khatd ]; then
+            sed -i 's|^Exec=.*|Exec=khat-settings|; s|^TryExec=.*|TryExec=khat-settings|' "$desktop_dst"
+          else
+            sed -i 's|^Exec=.*|Exec=khat --settings|; s|^TryExec=.*|TryExec=khat|' "$desktop_dst"
+          fi
+          sed -i 's|^Icon=khat$|Icon=io.github.kodejeet.khat|' "$desktop_dst"
+        fi
+        for icon in /app/share/icons/hicolor/*/apps/khat.png; do
+          [ -f "$icon" ] || continue
+          mv "$icon" "${icon%khat.png}io.github.kodejeet.khat.png"
+        done
+        install -Dm644 ../io.github.kodejeet.khat.metainfo.xml \
+          /app/share/metainfo/io.github.kodejeet.khat.metainfo.xml
+        # systemd user units are not used inside Flatpak sandboxes.
+        rm -rf /app/share/systemd
