@@ -4,17 +4,18 @@
   <img src="assets/icons/icon-square.png" alt="khat icon" width="140" />
 </p>
 
-<p align="center"><b>Know your inbox without opening a browser.</b> khat sits
-quietly in the GNOME session and shows a native desktop notification for new
-Gmail mail — instantly on demand, because checks read Google's history feed
-instead of waiting for the search index to catch up.</p>
+<p align="center"><b>Know your inboxes without opening a browser.</b> khat sits
+quietly in the GNOME session with <b>multi-account support</b>, delivering native
+desktop notifications for new Gmail mail across every connected account —
+instantly on demand, because checks read Google's history feed instead of
+waiting for the search index to catch up.</p>
 
 <p align="center">
   <a href="https://kodejeet.github.io/khat/">Website</a> ·
   <a href="https://github.com/kodejeet/kodejeet.github.io">Website repo</a> ·
   <a href="docs/user-guide.md">User guide</a> ·
-  <a href="#how-it-works">How it works</a> ·
   <a href="#install">Installation</a> ·
+  <a href="#how-it-works">How it works</a> ·
   <a href="#connect-your-gmail-account">Connect your account</a> ·
   <a href="#usage">Usage</a> ·
   <a href="#security-and-privacy">Security &amp; Privacy</a> ·
@@ -56,24 +57,11 @@ instead of waiting for the search index to catch up.</p>
   polling pauses and a daily safety check plus watch renewal continue; failures
   fall back to normal polling.
 - **Privacy** — Gmail access stays read-only. The GNOME Keyring stores credentials.
-- **Multi-account** — authorize several Gmail accounts, notification shows
-  sender, subject, and a short preview; click opens that exact message in Gmail
+- **Multi-account** — connect multiple Gmail accounts in one place; each
+  notification shows sender, subject, and a short preview, and clicking opens
+  that exact message in Gmail
 - **System-aware** — single-instance socket interface, suspend/resume handling,
   systemd user service autostart, and a small settings window
-
-## How it works
-
-khat runs as a small background application. On the first launch you complete
-Google's OAuth consent screen in your browser (PKCE, localhost redirect); the
-refresh token is stored in the GNOME Keyring. On every check — scheduled or
-manual "Check Now" — khat asks Gmail's incremental **history feed** for inbox
-messages that arrived since the previous check, downloads only sender /
-subject / snippet metadata for unseen messages, and shows a native desktop
-notification whose click action opens the message at `mail.google.com`. An
-idle check is one small API request; full message bodies and attachments are
-never downloaded.
-
-Details of the internals: [docs/architecture.md](docs/architecture.md).
 
 ## Install
 
@@ -123,7 +111,29 @@ To try the modular build, run one installer command from this checkout.
 Public website and policies: <https://kodejeet.github.io/khat/>.
 
 <details>
-<summary>Requirements and alternatives</summary>
+<summary><b>ALTERNATIVE METHODS TO INSTALL</b></summary>
+
+- Install with `wget`:
+
+  ```sh
+  wget -qO- https://kodejeet.github.io/khat/install | bash
+  ```
+
+  The installer script itself still requires `curl` and `tar` to download
+  the latest stable release archive.
+
+- Install with Homebrew (Linux):
+
+  ```sh
+  brew tap kodejeet/tap
+  brew trust kodejeet/tap # required on Homebrew 6+
+  brew install khat
+  ```
+
+  Installs the latest stable release (`v0.1.32`) from
+  [`kodejeet/homebrew-tap`](https://github.com/kodejeet/homebrew-tap) and
+  prints commands to link the desktop entry, systemd user unit, and icons.
+  Pass `--HEAD` to track `main`.
 
 - Ubuntu 24.10 or newer (Qt 6.5+; tested on Ubuntu 26.04 LTS). The script
   installs to `~/.local`. See the [installation guide](docs/installation.md)
@@ -151,6 +161,20 @@ Public website and policies: <https://kodejeet.github.io/khat/>.
   [Terms](https://kodejeet.github.io/khat/terms.html) ·
   [Support](https://kodejeet.github.io/khat/support.html)
 </details>
+
+## How it works
+
+khat runs as a small background application. On the first launch you complete
+Google's OAuth consent screen in your browser (PKCE, localhost redirect); the
+refresh token is stored in the GNOME Keyring. On every check — scheduled or
+manual "Check Now" — khat asks Gmail's incremental **history feed** for inbox
+messages that arrived since the previous check, downloads only sender /
+subject / snippet metadata for unseen messages, and shows a native desktop
+notification whose click action opens the message at `mail.google.com`. An
+idle check is one small API request; full message bodies and attachments are
+never downloaded.
+
+Details of the internals: [docs/architecture.md](docs/architecture.md).
 
 ## Connect your Gmail account
 
