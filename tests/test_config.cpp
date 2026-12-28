@@ -52,6 +52,11 @@ void TestConfig::defaultsAreValid()
     QVERIFY(config.notifications.enabled);
     QVERIFY(config.notifications.includeUpdates);
     QVERIFY(config.notifications.showPreview);
+    QVERIFY(!config.notifications.priorityAlerts);
+    QVERIFY(!appConfigToJson(config)
+                 .value(QStringLiteral("notifications"))
+                 .toObject()
+                 .contains(QStringLiteral("priority_alerts")));
     QVERIFY(config.accounts.isEmpty());
     QVERIFY(validateAppConfig(config).isEmpty());
 }
@@ -96,6 +101,7 @@ void TestConfig::configRoundTrip()
     config.notifications.pollIntervalMinutes = 30;
     config.notifications.includeUpdates = false;
     config.notifications.showPreview = false;
+    config.notifications.priorityAlerts = true;
     config.notifications.enabled = false;
 
     QString error;
@@ -115,6 +121,7 @@ void TestConfig::configRoundTrip()
     QCOMPARE(reloaded.config().notifications.pollIntervalMinutes, 30);
     QVERIFY(!reloaded.config().notifications.includeUpdates);
     QVERIFY(!reloaded.config().notifications.showPreview);
+    QVERIFY(reloaded.config().notifications.priorityAlerts);
     QVERIFY(!reloaded.config().notifications.enabled);
 }
 

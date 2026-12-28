@@ -64,7 +64,8 @@ void NotificationDispatcher::processMessages(const QString &accountId,
         }
 
         auto content = buildNotificationContent(
-            message, account.email, m_config.showPreview, showAccount);
+            message, account.email, m_config.showPreview, showAccount,
+            m_config.priorityAlerts);
         content.receipt = ++m_serial;
         m_inFlight.insert({accountId, message.id});
         m_pending.insert(content.receipt, {accountId, content});

@@ -78,6 +78,7 @@ AppConfig defaultAppConfig()
     config.notifications.pollIntervalMinutes = kDefaultPollIntervalMinutes;
     config.notifications.includeUpdates = true;
     config.notifications.showPreview = true;
+    config.notifications.priorityAlerts = false;
     config.pubsub.enabled = true;
     config.pubsub.mode = PubSubMode::Auto;
     config.pubsub.topicPrefix = QStringLiteral("khat-");

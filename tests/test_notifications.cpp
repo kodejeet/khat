@@ -149,6 +149,17 @@ void TestNotifications::contentFormatting()
                             "#inbox/abc-123_XYZ"));
     QCOMPARE(content.actionLabel, QStringLiteral("Open in Gmail"));
     QCOMPARE(content.urgency, 1);
+    QVERIFY(!content.autoCloseCritical);
+    QVERIFY(content.desktopEntry.isEmpty());
+    QVERIFY(content.soundName.isEmpty());
+
+    const NotificationContent priority = buildNotificationContent(
+        message, QStringLiteral("user+tag@example.com"), true, true, true);
+    QCOMPARE(priority.urgency, 2);
+    QCOMPARE(priority.appName, QStringLiteral("khat (Priority)"));
+    QCOMPARE(priority.desktopEntry, QStringLiteral("khat-priority"));
+    QCOMPARE(priority.soundName, QStringLiteral("message-new-email"));
+    QVERIFY(priority.autoCloseCritical);
 
     const NotificationContent noPreview = buildNotificationContent(
         message, QStringLiteral("user@example.com"), false, false);
@@ -386,6 +397,7 @@ void TestNotifications::dispatcherDeduplicatesAndHonorsConfig()
              qPrintable(error));
     config.enabled = true;
     config.showPreview = true;
+    config.priorityAlerts = true;
     dispatcher.setConfig(config);
     const MessageSummary third = makeMessage(
         QStringLiteral("m3"), QStringLiteral("Carol <carol@example.com>"),
@@ -393,6 +405,10 @@ void TestNotifications::dispatcherDeduplicatesAndHonorsConfig()
     record(db, QStringLiteral("acct"), third);
     dispatcher.processMessages(QStringLiteral("acct"), {third});
     QCOMPARE(backend.sent.size(), 2);
+    QCOMPARE(backend.sent.last().urgency, 2);
+    QCOMPARE(backend.sent.last().desktopEntry, QStringLiteral("khat-priority"));
+    QCOMPARE(backend.sent.last().soundName, QStringLiteral("message-new-email"));
+    QVERIFY(backend.sent.last().autoCloseCritical);
     QVERIFY(backend.sent.last().body.contains(QStringLiteral("visible preview")));
     QVERIFY(backend.sent.last().body.contains(QStringLiteral("Account: user@example.com")));
 

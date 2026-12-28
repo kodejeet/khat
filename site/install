@@ -30,6 +30,7 @@
 #   $PREFIX/share/man/man1/khat.1                            (cli, both)
 #   $PREFIX/bin/khat-settings                                (gui, both)
 #   $PREFIX/share/applications/khat.desktop                  (full or NoDisplay=true)
+#   $PREFIX/share/applications/khat-priority.desktop         (NoDisplay=true)
 #   $PREFIX/share/systemd/user/khat.service                  (always)
 #   $PREFIX/share/icons/hicolor/<size>x<size>/apps/khat.png  (always)
 #   $PREFIX/share/khat-meta/profile                          (always, separate from state.db)
@@ -110,6 +111,7 @@ MANAGED_FILES=(
     "bin/khat"
     "bin/khat-settings"
     "share/applications/khat.desktop"
+    "share/applications/khat-priority.desktop"
     "share/systemd/user/khat.service"
     "share/man/man1/khat.1"
     "share/khat-meta/profile"

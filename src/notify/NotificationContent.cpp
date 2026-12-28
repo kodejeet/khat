@@ -191,10 +191,23 @@ QString notificationEscapeMarkup(const QString &text)
     return text.toHtmlEscaped();
 }
 
+void applyPriorityAlertMetadata(NotificationContent *content)
+{
+    if (!content) {
+        return;
+    }
+    content->urgency = 2;
+    content->appName = QString::fromLatin1(kPriorityNotificationAppName);
+    content->desktopEntry = QString::fromLatin1(kPriorityNotificationDesktopEntry);
+    content->soundName = QString::fromLatin1(kPriorityNotificationSoundName);
+    content->autoCloseCritical = true;
+}
+
 NotificationContent buildNotificationContent(const MessageSummary &message,
                                              const QString &accountEmail,
                                              bool showPreview,
-                                             bool showAccount)
+                                             bool showAccount,
+                                             bool priorityAlerts)
 {
     NotificationContent content;
     content.messageId = message.id;
@@ -232,5 +245,8 @@ NotificationContent buildNotificationContent(const MessageSummary &message,
     }
 
     content.body = notificationEscapeMarkup(lines.join(QLatin1Char('\n')));
+    if (priorityAlerts) {
+        applyPriorityAlertMetadata(&content);
+    }
     return content;
 }

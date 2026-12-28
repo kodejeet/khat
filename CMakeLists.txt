@@ -332,6 +332,8 @@ if(KHAT_BUILD_GUI)
     install(FILES ${KHAT_DATA_DIR}/khat.desktop
         DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
     )
+    set(KHAT_DESKTOP_PRIORITY_EXEC "${KHAT_DESKTOP_GUI_EXEC}")
+    set(KHAT_DESKTOP_PRIORITY_TRYEXEC "${KHAT_DESKTOP_GUI_TRYEXEC}")
 elseif(KHAT_BUILD_CLI)
     configure_file(
         data/khat-notify.desktop.in
@@ -339,6 +341,19 @@ elseif(KHAT_BUILD_CLI)
         @ONLY
     )
     install(FILES ${KHAT_DATA_DIR}/khat.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
+    )
+    set(KHAT_DESKTOP_PRIORITY_EXEC "${KHAT_DESKTOP_CLI_EXEC} --check-now")
+    set(KHAT_DESKTOP_PRIORITY_TRYEXEC "${KHAT_DESKTOP_CLI_TRYEXEC}")
+endif()
+
+if(KHAT_BUILD_GUI OR KHAT_BUILD_CLI)
+    configure_file(
+        data/khat-priority.desktop.in
+        ${KHAT_DATA_DIR}/khat-priority.desktop
+        @ONLY
+    )
+    install(FILES ${KHAT_DATA_DIR}/khat-priority.desktop
         DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
     )
 endif()

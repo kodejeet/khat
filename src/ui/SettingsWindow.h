@@ -107,6 +107,7 @@ private:
     QLabel *m_intervalHint = nullptr;
     QCheckBox *m_includeUpdates = nullptr;
     QCheckBox *m_showPreview = nullptr;
+    QCheckBox *m_priorityAlerts = nullptr;
     QPushButton *m_testNotification = nullptr;
     QLabel *m_testNotificationStatus = nullptr;
     QLabel *m_notificationDeliveryError = nullptr;

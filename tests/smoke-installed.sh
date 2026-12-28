@@ -9,6 +9,7 @@ daemon_bin="$prefix/libexec/khat/khatd"
 cli_bin="$prefix/bin/khat"
 gui_bin="$prefix/bin/khat-settings"
 desktop="$prefix/share/applications/khat.desktop"
+priority_desktop="$prefix/share/applications/khat-priority.desktop"
 service="$prefix/share/systemd/user/khat.service"
 
 case "$mode" in
@@ -22,6 +23,8 @@ grep -Fq "$daemon_bin" "$service" || grep -Fq "$(printf '%s' "$daemon_bin" | sed
 if ldd "$daemon_bin" | grep -E 'libQt6(Gui|Widgets)|not found'; then exit 1; fi
 test -f "$prefix/share/icons/hicolor/48x48/apps/khat.png"
 test -f "$desktop"
+test -f "$priority_desktop"
+grep -Fx "NoDisplay=true" "$priority_desktop"
 
 if [ "$mode" = cli ] || [ "$mode" = both ]; then
     test -x "$cli_bin"

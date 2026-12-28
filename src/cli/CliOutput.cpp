@@ -158,6 +158,7 @@ void printStatus(const QJsonObject &status, bool running, bool json)
         << (notify.value(QStringLiteral("enabled")).toBool(true) ? "enabled" : "disabled")
         << ", preview " << (notify.value(QStringLiteral("show_preview")).toBool(true) ? "on" : "off")
         << ", updates " << (notify.value(QStringLiteral("include_updates")).toBool(true) ? "on" : "off")
+        << ", priority " << (notify.value(QStringLiteral("priority_alerts")).toBool(false) ? "on" : "off")
         << ", interval "
         << formatInterval(notify.value(QStringLiteral("poll_interval_minutes")).toInt(10))
         << '\n';
@@ -265,6 +266,11 @@ void printNotifications(const QJsonObject &config, bool json)
         << (notify.value(QStringLiteral("show_preview")).toBool(true) ? "on" : "off") << '\n';
     out << "Updates category: "
         << (notify.value(QStringLiteral("include_updates")).toBool(true) ? "on" : "off") << '\n';
+    out << "Priority alerts: "
+        << (notify.value(QStringLiteral("priority_alerts")).toBool(false)
+                ? "on (bypass Do Not Disturb)"
+                : "off")
+        << '\n';
     out << "Check interval: "
         << formatInterval(notify.value(QStringLiteral("poll_interval_minutes")).toInt(10)) << '\n';
     out << "Always excluded: Promotions, Social, Forums, Spam, Trash\n";
@@ -432,6 +438,7 @@ void printHelp(const QString &topic)
             << "  disable [--json]                           Disable desktop notifications\n"
             << "  preview on|off [--json]                    Toggle message snippet preview\n"
             << "  updates on|off [--json]                    Toggle Gmail Updates category\n"
+            << "  priority on|off [--json]                   Toggle critical Do Not Disturb bypass\n"
             << "  interval <5..1440> [--json]                Set poll interval in minutes\n"
             << "  test [--json]                              Send a test desktop notification\n";
         return;

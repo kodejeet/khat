@@ -1474,6 +1474,7 @@ bool AppController::updateConfigPatch(const QJsonObject &patch, QString *error)
                 QStringLiteral("polling_enabled"),
                 QStringLiteral("show_preview"),
                 QStringLiteral("include_updates"),
+                QStringLiteral("priority_alerts"),
                 QStringLiteral("poll_interval_minutes"),
             };
             for (auto nit = notifyPatch.constBegin(); nit != notifyPatch.constEnd(); ++nit) {
@@ -1732,10 +1733,15 @@ bool AppController::sendTestNotification(
     content.messageId = QStringLiteral("khat-test-notification");
     content.url = QStringLiteral("https://mail.google.com/mail/u/0/#inbox");
     content.summary = QStringLiteral("khat");
+    const bool priority = m_config.config().notifications.priorityAlerts;
     content.body = notificationEscapeMarkup(
-        QStringLiteral("Test notification — desktop alerts are working."));
+        priority ? QStringLiteral("Test priority alert — bypasses Do Not Disturb.")
+                 : QStringLiteral("Test notification — desktop alerts are working."));
     content.actionLabel = QStringLiteral("Open Gmail");
     content.urgency = 1;
+    if (priority) {
+        applyPriorityAlertMetadata(&content);
+    }
     content.receipt = ++m_nextTestReceipt;
 
     m_pendingTestNotifications.insert(content.receipt, std::move(callback));

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=khat (Priority)
+Comment=Priority Gmail notifications that bypass Do Not Disturb
+Exec=@KHAT_DESKTOP_PRIORITY_EXEC@
+TryExec=@KHAT_DESKTOP_PRIORITY_TRYEXEC@
+Icon=khat
+NoDisplay=true
+Terminal=false
+X-GNOME-UsesNotifications=true

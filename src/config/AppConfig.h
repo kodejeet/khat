@@ -42,6 +42,9 @@ struct NotificationConfig
     int pollIntervalMinutes = 10;
     bool includeUpdates = true;
     bool showPreview = true;
+    // Opt-in: send notifications with Freedesktop CRITICAL urgency via a
+    // dedicated khat-priority desktop entry so they bypass GNOME Do Not Disturb.
+    bool priorityAlerts = false;
 };
 
 struct AppConfig

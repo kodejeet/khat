@@ -360,6 +360,7 @@ int applyConfigPatch(const AppPaths &paths, const QString &socketPath,
         QStringLiteral("polling_enabled"),
         QStringLiteral("show_preview"),
         QStringLiteral("include_updates"),
+        QStringLiteral("priority_alerts"),
         QStringLiteral("poll_interval_minutes"),
     };
     static const QSet<QString> allowedPubSubKeys{
@@ -1211,7 +1212,8 @@ int runNotifyCommand(QStringList args, const AppPaths &paths, const QString &soc
                                 enabled ? QStringLiteral("Desktop notifications enabled.")
                                         : QStringLiteral("Desktop notifications disabled."));
     }
-    if (sub == QStringLiteral("preview") || sub == QStringLiteral("updates")) {
+    if (sub == QStringLiteral("preview") || sub == QStringLiteral("updates")
+        || sub == QStringLiteral("priority")) {
         if (args.size() != 1) {
             CliOutput::printError(QStringLiteral("Usage: khat notify %1 on|off").arg(sub),
                                   json, Ipc::ExitCode::Usage);
@@ -1225,7 +1227,8 @@ int runNotifyCommand(QStringList args, const AppPaths &paths, const QString &soc
         }
         const QString key = sub == QStringLiteral("preview")
             ? QStringLiteral("show_preview")
-            : QStringLiteral("include_updates");
+            : (sub == QStringLiteral("updates") ? QStringLiteral("include_updates")
+                                                : QStringLiteral("priority_alerts"));
         return applyConfigPatch(paths, socketPath,
                                 {{QStringLiteral("notifications"), QJsonObject{{key, val}}}},
                                 json,
@@ -1324,6 +1327,8 @@ int runConfigCommand(QStringList args, const AppPaths &paths, const QString &soc
             const QJsonObject n = root.value(QStringLiteral("notifications")).toObject();
             if (n.contains(child)) {
                 val = n.value(child);
+            } else if (child == QStringLiteral("priority_alerts")) {
+                val = false;
             }
         }
         if (val.isUndefined()) {
@@ -1364,7 +1369,8 @@ int runConfigCommand(QStringList args, const AppPaths &paths, const QString &soc
         }
         if (key == QStringLiteral("notifications.enabled")
             || key == QStringLiteral("notifications.show_preview")
-            || key == QStringLiteral("notifications.include_updates")) {
+            || key == QStringLiteral("notifications.include_updates")
+            || key == QStringLiteral("notifications.priority_alerts")) {
             bool b = false;
             if (!parseBoolValue(raw, &b)) {
                 CliOutput::printError(QStringLiteral("%1 requires true/false or on/off.").arg(key),
