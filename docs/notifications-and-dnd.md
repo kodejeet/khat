@@ -15,9 +15,20 @@ Verified on Ubuntu 26.04.1 LTS with GNOME Shell 50.1 on 2026-10-26.
   truncation.
 - Message text is HTML-escaped because GNOME treats the notification body as
   Pango markup. Only the Gmail `snippet` field is fetched, never the full body.
-- Normal urgency (`1`) is always used. The app does not request critical
-  urgency, does not use `resident` or `transient`, and does not replace system
-  notification policy.
+- By default, normal urgency (`1`) is used. The app does not use `resident` or
+  `transient`, and never changes global GNOME settings or notification policy.
+- Users can explicitly opt in to **Priority alerts** (`notifications.priority_alerts`,
+  off by default, via **Settings → Notifications → Priority alerts** or
+  `khat notify priority on`). Priority alerts send Freedesktop critical urgency
+  (`2`) with `desktop-entry: khat-priority` and `sound-name: message-new-email`,
+  then calls `CloseNotification(id)` after 5 seconds so the banner always
+  dismisses even when GNOME animations are disabled (`enable-animations = false`),
+  the screen is idle, or the pointer moves over it. Calling `CloseNotification`
+  also removes the notification from the message tray after 5 seconds.
+  (An earlier `replaces_id` urgency-downgrade approach was dropped because with
+  `enable-animations = false`, GNOME Shell 50.1 invokes the show `onComplete`
+  callback synchronously while `urgency` is still `CRITICAL`, so no auto-hide
+  timer ever starts.)
 - The notification supplies the `default` action "Open in Gmail". Clicking the
   notification or the action emits `ActionInvoked`; the app opens
   `https://mail.google.com/mail/?authuser=<account>#inbox/<message-id>`.
@@ -80,9 +91,17 @@ is the only documented banner bypass, and this application intentionally does
 not use it.
 
 **Conclusion:** there is no supported per-application DND bypass for standard
-freedesktop notifications on GNOME Shell 50.1. DND behavior is respected; the
-app uses normal urgency and never changes GNOME settings. DND bypass remains a
-documented limitation, not a requirement.
+normal-urgency freedesktop notifications on GNOME Shell 50.1. Global DND is
+respected by default. When a user explicitly enables **Priority alerts**, khat
+uses critical urgency (`2`) through the dedicated `khat-priority.desktop` entry
+so the user can still manage sound, lock-screen visibility, or disable priority
+alerts independently under **GNOME Settings → Notifications → khat (Priority)**.
+Turning `enable` off for `khat (Priority)` in GNOME Settings still blocks
+critical alerts. Extensions such as `Respect Do Not Disturb` or `Notification
+Configurator` (urgency clamping) can also suppress or downgrade them.
+`Urgency.CRITICAL` does not wake the lock screen or override
+`show-in-lock-screen = false`. khat does not set `x-gnome-privacy-scope: system`
+because that would bypass `details-in-lock-screen = false` for email content.
 
 The per-application schema applies once GNOME can associate notifications with
 an installed desktop entry/application ID. Session/desktop-file integration is

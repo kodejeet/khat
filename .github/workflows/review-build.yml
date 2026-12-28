@@ -92,6 +92,7 @@ jobs:
       - name: Smoke-test installed profile (${{ matrix.profile }})
         run: |
           desktop-file-validate stage/share/applications/khat.desktop
+          desktop-file-validate stage/share/applications/khat-priority.desktop
           dbus-run-session -- timeout 45s sh tests/smoke-installed.sh "$PWD/stage" "${{ matrix.profile }}"
       - name: Check shell scripts and spaced-prefix escaping
         if: matrix.profile == 'both'
@@ -104,6 +105,7 @@ jobs:
           cmake --build build-spaced --parallel 2
           cmake --install build-spaced --strip
           desktop-file-validate "$SPACED/share/applications/khat.desktop"
+          desktop-file-validate "$SPACED/share/applications/khat-priority.desktop"
           grep -Fq '100%%' "$SPACED/share/systemd/user/khat.service"
 
   sanitizers:

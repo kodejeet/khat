@@ -143,6 +143,11 @@ Show or hide message snippets in desktop notifications.
 .B notify updates on|off [\-\-json]
 Include or exclude Gmail's Updates category.
 .TP
+.B notify priority on|off [\-\-json]
+Opt in to critical-urgency notifications sent via the dedicated
+.I khat\-priority.desktop
+entry so they bypass GNOME Do Not Disturb. Disabled by default.
+.TP
 .B notify interval \fI5..1440\fP [\-\-json]
 Set the polling interval in minutes (between 5 and 1440).
 .TP
@@ -156,7 +161,8 @@ Print \fIconfig.json\fP contents.
 .B config get \fIkey\fP [\-\-json]
 Read one key (such as \fBrun_in_background\fP,
 \fBnotifications.poll_interval_minutes\fP, \fBnotifications.enabled\fP,
-\fBnotifications.show_preview\fP, or \fBnotifications.include_updates\fP).
+\fBnotifications.show_preview\fP, \fBnotifications.include_updates\fP, or
+\fBnotifications.priority_alerts\fP).
 .TP
 .B config set \fIkey\fP \fIvalue\fP [\-\-json]
 Apply a validated partial update to a single configuration key.

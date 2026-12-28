@@ -115,6 +115,8 @@ bool appConfigFromJson(const QJsonObject &object, AppConfig *config, QStringList
                      &parsed.notifications.includeUpdates, &localErrors);
             readBool(notifications, QStringLiteral("show_preview"),
                      &parsed.notifications.showPreview, &localErrors);
+            readBool(notifications, QStringLiteral("priority_alerts"),
+                     &parsed.notifications.priorityAlerts, &localErrors);
         }
     }
 
@@ -194,6 +196,9 @@ QJsonObject appConfigToJson(const AppConfig &config)
                          config.notifications.pollIntervalMinutes);
     notifications.insert(QStringLiteral("include_updates"), config.notifications.includeUpdates);
     notifications.insert(QStringLiteral("show_preview"), config.notifications.showPreview);
+    if (config.notifications.priorityAlerts) {
+        notifications.insert(QStringLiteral("priority_alerts"), true);
+    }
     root.insert(QStringLiteral("notifications"), notifications);
 
     const bool defaultPubSub = config.pubsub.enabled

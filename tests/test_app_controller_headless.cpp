@@ -249,6 +249,15 @@ private slots:
         QCOMPARE(controller.configStore()->config().notifications.showPreview, false);
         QVERIFY(controller.configRevision() > rev1);
 
+        QVERIFY2(controller.updateConfigPatch(
+                     {{QStringLiteral("notifications"),
+                       QJsonObject{{QStringLiteral("priority_alerts"), true}}}},
+                     &err),
+                 qPrintable(err));
+        QCOMPARE(controller.configStore()->config().notifications.pollIntervalMinutes, 20);
+        QCOMPARE(controller.configStore()->config().notifications.showPreview, false);
+        QCOMPARE(controller.configStore()->config().notifications.priorityAlerts, true);
+
         // Patching run_in_background leaves notifications intact.
         QVERIFY2(controller.updateConfigPatch(
                      {{QStringLiteral("run_in_background"), false}}, &err),

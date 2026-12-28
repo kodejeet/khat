@@ -110,6 +110,13 @@ private slots:
         QCOMPARE(rc, 0);
         runCli(env, {QStringLiteral("notify"), QStringLiteral("preview"), QStringLiteral("off")}, &rc);
         QCOMPARE(rc, 0);
+        const QByteArray defaultPriority = runCli(
+            env, {QStringLiteral("config"), QStringLiteral("get"),
+                  QStringLiteral("notifications.priority_alerts")}, &rc);
+        QCOMPARE(rc, 0);
+        QCOMPARE(defaultPriority.trimmed(), QByteArrayLiteral("false"));
+        runCli(env, {QStringLiteral("notify"), QStringLiteral("priority"), QStringLiteral("on")}, &rc);
+        QCOMPARE(rc, 0);
         runCli(env, {QStringLiteral("config"), QStringLiteral("set"),
                      QStringLiteral("run_in_background"), QStringLiteral("false")}, &rc);
         QCOMPARE(rc, 0);
@@ -129,6 +136,7 @@ private slots:
         QVERIFY2(reloaded.load(&err), qPrintable(err));
         QCOMPARE(reloaded.config().notifications.pollIntervalMinutes, 45);
         QCOMPARE(reloaded.config().notifications.showPreview, false);
+        QCOMPARE(reloaded.config().notifications.priorityAlerts, true);
         QCOMPARE(reloaded.config().runInBackground, false);
         QCOMPARE(reloaded.config().accounts.first().enabled, false);
         QCOMPARE(reloaded.config().accounts.first().displayName, QStringLiteral("Primary"));
@@ -242,6 +250,7 @@ private slots:
             {QStringLiteral("notify"), QStringLiteral("interval"), QStringLiteral("37")},
             {QStringLiteral("notify"), QStringLiteral("preview"), QStringLiteral("off")},
             {QStringLiteral("notify"), QStringLiteral("updates"), QStringLiteral("off")},
+            {QStringLiteral("notify"), QStringLiteral("priority"), QStringLiteral("on")},
             {QStringLiteral("notify"), QStringLiteral("disable")},
             {QStringLiteral("config"), QStringLiteral("set"),
              QStringLiteral("run_in_background"), QStringLiteral("false")},
@@ -270,6 +279,7 @@ private slots:
         QCOMPARE(reloaded.config().notifications.pollIntervalMinutes, 37);
         QCOMPARE(reloaded.config().notifications.showPreview, false);
         QCOMPARE(reloaded.config().notifications.includeUpdates, false);
+        QCOMPARE(reloaded.config().notifications.priorityAlerts, true);
         QCOMPARE(reloaded.config().notifications.enabled, false);
         QCOMPARE(reloaded.config().runInBackground, false);
         QCOMPARE(reloaded.config().accounts.first().enabled, false);

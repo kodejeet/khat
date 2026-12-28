@@ -851,6 +851,14 @@ QWidget *SettingsWindow::buildNotificationsPage()
         QStringLiteral("includeUpdatesCheck"), Symbol::Activity,
         QStringLiteral("Updates category"), QStringLiteral("Include Gmail’s Updates tab."),
         QStringLiteral("include_updates"));
+    m_priorityAlerts = addSwitch(
+        QStringLiteral("priorityAlertsCheck"), Symbol::Alert,
+        QStringLiteral("Priority alerts"),
+        QStringLiteral("Bypass Do Not Disturb using critical urgency."),
+        QStringLiteral("priority_alerts"));
+    m_priorityAlerts->setToolTip(
+        QStringLiteral("Manage sound, lock screen, or turn off priority alerts separately "
+                       "under GNOME Settings -> Notifications -> khat (Priority)."));
 
     auto *intervalRow = groupRow(group, Symbol::Clock);
     auto *copy = new QVBoxLayout;
@@ -1309,11 +1317,13 @@ void SettingsWindow::populateNotifications()
     const QSignalBlocker intervalBlocker(m_pollInterval);
     const QSignalBlocker updatesBlocker(m_includeUpdates);
     const QSignalBlocker previewBlocker(m_showPreview);
+    const QSignalBlocker priorityBlocker(m_priorityAlerts);
 
     m_notificationsEnabled->setChecked(notifications.enabled);
     m_pollInterval->setValue(notifications.pollIntervalMinutes);
     m_includeUpdates->setChecked(notifications.includeUpdates);
     m_showPreview->setChecked(notifications.showPreview);
+    m_priorityAlerts->setChecked(notifications.priorityAlerts);
     updateIntervalHint();
 }
 

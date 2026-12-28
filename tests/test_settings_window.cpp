@@ -262,6 +262,7 @@ void TestSettingsWindow::notificationsPersist()
     auto *interval = window.findChild<QSpinBox *>(QStringLiteral("pollIntervalSpin"));
     auto *updates = window.findChild<QCheckBox *>(QStringLiteral("includeUpdatesCheck"));
     auto *preview = window.findChild<QCheckBox *>(QStringLiteral("showPreviewCheck"));
+    auto *priority = window.findChild<QCheckBox *>(QStringLiteral("priorityAlertsCheck"));
     auto *hint = window.findChild<QLabel *>(QStringLiteral("intervalHint"));
     auto *errorLabel = window.findChild<QLabel *>(QStringLiteral("settingsError"));
     auto *nextCheck = window.findChild<QLabel *>(QStringLiteral("nextCheckValue"));
@@ -271,6 +272,7 @@ void TestSettingsWindow::notificationsPersist()
     QVERIFY(interval);
     QVERIFY(updates);
     QVERIFY(preview);
+    QVERIFY(priority);
     QVERIFY(hint);
     QVERIFY(errorLabel);
     QVERIFY(nextCheck);
@@ -283,6 +285,7 @@ void TestSettingsWindow::notificationsPersist()
     QCOMPARE(interval->maximum(), 1440);
     QCOMPARE(updates->isChecked(), true);
     QCOMPARE(preview->isChecked(), true);
+    QCOMPARE(priority->isChecked(), false);
     QVERIFY(!errorLabel->isVisible());
     QCOMPARE(nextCheck->text(), QStringLiteral("Not running"));
     QCOMPARE(connection->text(), QStringLiteral("Unknown"));
@@ -296,13 +299,15 @@ void TestSettingsWindow::notificationsPersist()
     interval->setValue(60);
     updates->setChecked(false);
     preview->setChecked(false);
+    priority->setChecked(true);
 
-    QCOMPARE(changes.count(), 4);
+    QCOMPARE(changes.count(), 5);
     QVERIFY(errorLabel->isHidden());
     QCOMPARE(store.config().notifications.enabled, false);
     QCOMPARE(store.config().notifications.pollIntervalMinutes, 60);
     QCOMPARE(store.config().notifications.includeUpdates, false);
     QCOMPARE(store.config().notifications.showPreview, false);
+    QCOMPARE(store.config().notifications.priorityAlerts, true);
     QVERIFY(hint->text().contains(QStringLiteral("1 hour")));
 
     ConfigStore reloaded(store.path());
@@ -311,6 +316,7 @@ void TestSettingsWindow::notificationsPersist()
     QCOMPARE(reloaded.config().notifications.pollIntervalMinutes, 60);
     QCOMPARE(reloaded.config().notifications.includeUpdates, false);
     QCOMPARE(reloaded.config().notifications.showPreview, false);
+    QCOMPARE(reloaded.config().notifications.priorityAlerts, true);
 }
 
 void TestSettingsWindow::accountSignalsAndRemoval()
