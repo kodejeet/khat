@@ -140,6 +140,15 @@ bool confirmAction(QWidget *parent,
 }
 
 AccountEditDialog::AccountEditDialog(const AccountConfig &account, QWidget *parent)
+    : AccountEditDialog(account, QString(), QString(), QString(), parent)
+{
+}
+
+AccountEditDialog::AccountEditDialog(const AccountConfig &account,
+                                     const QString &defaultModeSummary,
+                                     const QString &defaultTopic,
+                                     const QString &defaultSubscription,
+                                     QWidget *parent)
     : QDialog(parent)
     , m_original(account)
 {
@@ -149,7 +158,7 @@ AccountEditDialog::AccountEditDialog(const AccountConfig &account, QWidget *pare
     setAttribute(Qt::WA_NoSystemBackground);
     setPalette(SettingsStyle::darkPalette());
     setStyleSheet(SettingsStyle::styleSheet());
-    setMinimumWidth(440);
+    setMinimumWidth(450);
 
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(24, 22, 24, 20);
@@ -173,23 +182,62 @@ AccountEditDialog::AccountEditDialog(const AccountConfig &account, QWidget *pare
     m_displayName->setPlaceholderText(account.email);
     root->addWidget(m_displayName);
 
-    root->addSpacing(4);
-    root->addWidget(fieldLabel(QStringLiteral("Pub/Sub topic (optional)"), this));
-    m_topic = new QLineEdit(account.pubsubTopic, this);
+    const QString summary = !defaultModeSummary.isEmpty()
+        ? defaultModeSummary
+        : (!defaultTopic.isEmpty()
+               ? QStringLiteral("Pub/Sub default: %1").arg(defaultTopic)
+               : QStringLiteral("Instant push uses your default relay or BYOK project when "
+                                "configured, falling back to polling automatically."));
+    auto *modeSummary = fieldLabel(summary, this, true);
+    modeSummary->setObjectName(QStringLiteral("editPubSubSummary"));
+    root->addWidget(modeSummary);
+
+    const bool startExpanded = !account.pubsubTopic.isEmpty()
+        || !account.pubsubSubscription.isEmpty()
+        || (defaultModeSummary.isEmpty() && defaultTopic.isEmpty());
+    m_toggleAdvanced = new ActionButton(
+        ActionButton::Role::Secondary,
+        startExpanded ? QStringLiteral("Hide advanced Pub/Sub overrides")
+                      : QStringLiteral("Advanced / Custom BYOK Pub/Sub"),
+        this);
+    m_toggleAdvanced->setObjectName(QStringLiteral("toggleAdvancedPubSubButton"));
+    root->addWidget(m_toggleAdvanced, 0, Qt::AlignLeft);
+
+    m_advancedPanel = new QWidget(this);
+    auto *advLayout = new QVBoxLayout(m_advancedPanel);
+    advLayout->setContentsMargins(0, 4, 0, 0);
+    advLayout->setSpacing(8);
+    advLayout->addWidget(fieldLabel(QStringLiteral("Pub/Sub topic override (BYOK)"), m_advancedPanel));
+    m_topic = new QLineEdit(account.pubsubTopic, m_advancedPanel);
     m_topic->setObjectName(QStringLiteral("editPubSubTopic"));
-    m_topic->setPlaceholderText(QStringLiteral("projects/my-project/topics/khat-inbox"));
-    root->addWidget(m_topic);
+    m_topic->setPlaceholderText(defaultTopic.isEmpty()
+                                    ? QStringLiteral("Auto-derived when default project is set")
+                                    : defaultTopic);
+    advLayout->addWidget(m_topic);
 
-    root->addWidget(fieldLabel(QStringLiteral("Pub/Sub subscription (optional)"), this));
-    m_subscription = new QLineEdit(account.pubsubSubscription, this);
+    advLayout->addWidget(fieldLabel(QStringLiteral("Pub/Sub subscription override (BYOK)"), m_advancedPanel));
+    m_subscription = new QLineEdit(account.pubsubSubscription, m_advancedPanel);
     m_subscription->setObjectName(QStringLiteral("editPubSubSubscription"));
-    m_subscription->setPlaceholderText(QStringLiteral("Defaults to <topic>-sub"));
-    root->addWidget(m_subscription);
+    m_subscription->setPlaceholderText(defaultSubscription.isEmpty()
+                                           ? QStringLiteral("Defaults to <topic>-sub")
+                                           : defaultSubscription);
+    advLayout->addWidget(m_subscription);
 
-    root->addWidget(fieldLabel(
-        QStringLiteral("Each account needs its own topic and pull subscription in the same "
-                       "Google Cloud project. Reauthorize after enabling Pub/Sub."),
-        this, true));
+    advLayout->addWidget(fieldLabel(
+        QStringLiteral("Leave empty to use default automatic push (or auto-derived BYOK "
+                       "resources). Explicit BYOK overrides require a dedicated topic and "
+                       "pull subscription in the same Google Cloud project."),
+        m_advancedPanel, true));
+    m_advancedPanel->setVisible(startExpanded);
+    root->addWidget(m_advancedPanel);
+
+    connect(m_toggleAdvanced, &QPushButton::clicked, this, [this] {
+        const bool next = !m_advancedPanel->isVisible();
+        m_advancedPanel->setVisible(next);
+        m_toggleAdvanced->setText(next ? QStringLiteral("Hide advanced Pub/Sub overrides")
+                                       : QStringLiteral("Advanced / Custom BYOK Pub/Sub"));
+        adjustSize();
+    });
 
     m_error = new QLabel(this);
     m_error->setObjectName(QStringLiteral("editAccountError"));

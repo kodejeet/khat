@@ -133,8 +133,8 @@ QLabel *symbolLabel(Symbol symbol, QWidget *parent, int size = 17, QRgb color = 
 {
     auto *result = new QLabel(parent);
     result->setFixedSize(size, size);
-    result->setScaledContents(true);
-    result->setPixmap(icon(symbol, color).pixmap(96, 96));
+    const qreal dpr = deviceScale(parent);
+    result->setPixmap(icon(symbol, color).pixmap(QSize(size, size), dpr));
     return result;
 }
 
@@ -660,7 +660,7 @@ QWidget *SettingsWindow::buildAccountsPage()
     m_cancelAuth->hide();
 
     m_addAccount = primaryAction(QStringLiteral("addAccountButton"),
-                                 QStringLiteral("Add Account..."), Symbol::Add, page);
+                                 QStringLiteral("Add Account"), Symbol::Add, page);
     auto *layout = pageLayout(page, QStringLiteral("Accounts"),
                               QStringLiteral("Each Gmail account syncs independently."),
                               m_addAccount, m_cancelAuth);
@@ -737,7 +737,7 @@ QWidget *SettingsWindow::buildAccountsPage()
     actionsRow1->setSpacing(8);
     m_editAccount = new ActionButton(ActionButton::Role::Secondary,
                                      icon(Symbol::Edit, SettingsStyle::secondaryText),
-                                     QStringLiteral("Edit..."), page);
+                                     QStringLiteral("Edit"), page);
     m_editAccount->setObjectName(QStringLiteral("accountEditButton"));
     m_toggleAccount = new ActionButton(ActionButton::Role::Secondary,
                                        QStringLiteral("Disable"), page);
@@ -754,11 +754,11 @@ QWidget *SettingsWindow::buildAccountsPage()
     actionsRow2->setSpacing(8);
     m_reauthorize = new ActionButton(ActionButton::Role::Secondary,
                                      icon(Symbol::Refresh, SettingsStyle::secondaryText),
-                                     QStringLiteral("Reauthorize..."), page);
+                                     QStringLiteral("Reauthorize"), page);
     m_reauthorize->setObjectName(QStringLiteral("reauthorizeButton"));
     m_removeAccount = new ActionButton(ActionButton::Role::Destructive,
                                        icon(Symbol::Trash, SettingsStyle::danger),
-                                       QStringLiteral("Remove..."), page);
+                                       QStringLiteral("Remove"), page);
     m_removeAccount->setObjectName(QStringLiteral("removeAccountButton"));
     m_removeAccount->setProperty("destructive", true);
     for (auto *button : {m_reauthorize, m_removeAccount}) {
@@ -1059,20 +1059,40 @@ QWidget *SettingsWindow::buildSystemPage()
     auto *pauseRow = groupRow(lifeGroup, Symbol::Pause);
     auto *pauseCopy = new QVBoxLayout;
     pauseCopy->setSpacing(2);
-    auto *pauseTitle = label(QStringLiteral("Mail checks"), page);
+    auto *pauseTitle = label(QStringLiteral("Scheduled polling"), page);
     setTextScale(pauseTitle, 0.96, QFont::DemiBold);
     pauseCopy->addWidget(pauseTitle);
     auto *pauseDesc = label(
-        QStringLiteral("Temporarily stop scheduled checks and inbox events."), page, true);
+        QStringLiteral("Pause periodic interval checks. Pub/Sub events keep working if enabled."),
+        page, true);
     setTextScale(pauseDesc, 0.87);
     pauseCopy->addWidget(pauseDesc);
     pauseRow->addLayout(pauseCopy, 1);
     m_pauseResume = new ActionButton(ActionButton::Role::Secondary,
                                      icon(Symbol::Pause, SettingsStyle::secondaryText),
-                                     QStringLiteral("Pause monitoring"), page);
+                                     QStringLiteral("Pause polling"), page);
     m_pauseResume->setObjectName(QStringLiteral("pauseResumeButton"));
     pauseRow->addWidget(m_pauseResume, 0, Qt::AlignVCenter);
     connect(m_pauseResume, &QPushButton::clicked, this, &SettingsWindow::togglePauseMonitoring);
+
+    auto *pubsubRow = groupRow(lifeGroup, Symbol::Bell);
+    auto *pubsubCopy = new QVBoxLayout;
+    pubsubCopy->setSpacing(2);
+    auto *pubsubTitle = label(QStringLiteral("Pub/Sub push"), page);
+    setTextScale(pubsubTitle, 0.96, QFont::DemiBold);
+    pubsubCopy->addWidget(pubsubTitle);
+    auto *pubsubDesc = label(
+        QStringLiteral("Pause instant push events. Scheduled polling keeps working if enabled."),
+        page, true);
+    setTextScale(pubsubDesc, 0.87);
+    pubsubCopy->addWidget(pubsubDesc);
+    pubsubRow->addLayout(pubsubCopy, 1);
+    m_pauseResumePubSub = new ActionButton(ActionButton::Role::Secondary,
+                                           icon(Symbol::Pause, SettingsStyle::secondaryText),
+                                           QStringLiteral("Pause Pub/Sub"), page);
+    m_pauseResumePubSub->setObjectName(QStringLiteral("pauseResumePubSubButton"));
+    pubsubRow->addWidget(m_pauseResumePubSub, 0, Qt::AlignVCenter);
+    connect(m_pauseResumePubSub, &QPushButton::clicked, this, &SettingsWindow::togglePausePubSub);
 
     auto *quitRow = groupRow(lifeGroup, Symbol::Power);
     auto *quitCopy = new QVBoxLayout;
@@ -1209,8 +1229,8 @@ void SettingsWindow::setAuthorizationBusy(bool busy)
     }
     m_authorizationBusy = busy;
     if (m_addAccount) {
-        m_addAccount->setText(busy ? QStringLiteral("Authorizing...")
-                                   : QStringLiteral("Add Account..."));
+        m_addAccount->setText(busy ? QStringLiteral("Authorizing…")
+                                   : QStringLiteral("Add Account"));
     }
     if (m_cancelAuth) {
         m_cancelAuth->setVisible(busy);
@@ -1483,13 +1503,21 @@ void SettingsWindow::populateSystemPage()
         m_startAtLogin->setAccessibleDescription(m_startAtLoginDesc->text());
     }
 
-    const bool paused = m_snapshot.value(QStringLiteral("paused")).toBool();
+    const bool paused = m_snapshot.value(QStringLiteral("pollingPaused"))
+                            .toBool(m_snapshot.value(QStringLiteral("paused")).toBool());
+    const bool pubsubPaused = m_snapshot.value(QStringLiteral("pubsubPaused")).toBool();
     const bool removing = m_snapshot.value(QStringLiteral("removing")).toBool();
     m_quitKhat->setEnabled(!removing);
     m_quitKhat->setToolTip(removing ? QStringLiteral("Finishing account removal…") : QString());
-    m_pauseResume->setText(paused ? QStringLiteral("Resume monitoring")
-                                  : QStringLiteral("Pause monitoring"));
+    m_pauseResume->setText(paused ? QStringLiteral("Resume polling")
+                                  : QStringLiteral("Pause polling"));
     m_pauseResume->setIcon(icon(paused ? Symbol::Play : Symbol::Pause, SettingsStyle::secondaryText));
+    if (m_pauseResumePubSub) {
+        m_pauseResumePubSub->setText(pubsubPaused ? QStringLiteral("Resume Pub/Sub")
+                                                  : QStringLiteral("Pause Pub/Sub"));
+        m_pauseResumePubSub->setIcon(
+            icon(pubsubPaused ? Symbol::Play : Symbol::Pause, SettingsStyle::secondaryText));
+    }
 
     if (m_oauthClientValue) {
         const QJsonObject client = m_snapshot.value(QStringLiteral("oauthClient")).toObject();
@@ -1551,14 +1579,18 @@ void SettingsWindow::refreshStatus()
     setTextColor(m_networkState,
                  connection == "Offline" ? SettingsStyle::danger : SettingsStyle::secondaryText);
     const auto push = m_snapshot.value("push").toString();
+    const bool pubsubPaused = m_snapshot.value("pubsubPaused").toBool();
     if (m_pubsubStatus) {
-        m_pubsubStatus->setText(push.isEmpty() ? QStringLiteral("Not configured") : push);
+        m_pubsubStatus->setText(pubsubPaused ? QStringLiteral("Paused")
+                                             : (push.isEmpty() ? QStringLiteral("Not configured") : push));
+        setTextColor(m_pubsubStatus, pubsubPaused ? SettingsStyle::danger : SettingsStyle::text);
     }
     m_connection->setText(connection);
 
     const bool running = m_snapshot.value("running").toBool();
     const bool checking = m_snapshot.value("checking").toBool();
-    const bool paused = m_snapshot.value("paused").toBool();
+    const bool paused = m_snapshot.value("pollingPaused")
+                            .toBool(m_snapshot.value("paused").toBool());
     const bool suspended = m_snapshot.value("suspended").toBool();
     const bool online = m_snapshot.value("online").toBool(true);
     const int backoff = m_snapshot.value("backoff").toInt();
@@ -1601,7 +1633,7 @@ void SettingsWindow::refreshStatus()
         m_nextCheck->setText(QStringLiteral("Not scheduled"));
 
     m_checkNow->setText(checking ? QStringLiteral("Checking…") : QStringLiteral("Check now"));
-    m_checkNow->setEnabled(running && !checking && !paused && !suspended && online);
+    m_checkNow->setEnabled(running && !checking && !(paused && pubsubPaused) && !suspended && online);
 
     setTextColor(m_lastError, lastError.isEmpty() ? SettingsStyle::muted : SettingsStyle::danger);
     m_lastError->setText(lastError.isEmpty() ? QStringLiteral("None") : lastError.left(500));
@@ -1657,9 +1689,18 @@ void SettingsWindow::checkNow()
 
 void SettingsWindow::togglePauseMonitoring()
 {
-    const bool paused = m_snapshot.value(QStringLiteral("paused")).toBool();
+    const bool paused = m_snapshot.value(QStringLiteral("pollingPaused"))
+                            .toBool(m_snapshot.value(QStringLiteral("paused")).toBool());
     emit commandRequested({{QStringLiteral("action"),
                             paused ? QStringLiteral("resume") : QStringLiteral("pause")}});
+}
+
+void SettingsWindow::togglePausePubSub()
+{
+    const bool pubsubPaused = m_snapshot.value(QStringLiteral("pubsubPaused")).toBool();
+    emit commandRequested({{QStringLiteral("action"),
+                            pubsubPaused ? QStringLiteral("pubsub_resume")
+                                         : QStringLiteral("pubsub_pause")}});
 }
 
 void SettingsWindow::requestQuit()
@@ -1717,7 +1758,26 @@ void SettingsWindow::editSelectedAccount()
     // Copy before opening the modal dialog: concurrent CLI updates may replace
     // m_remoteConfig.accounts inside applySnapshot() while exec() is nested.
     const AccountConfig original = *acc;
-    AccountDialogs::AccountEditDialog dialog(original, this);
+    QString defaultModeSummary;
+    QString defaultTopic;
+    QString defaultSub;
+    for (const auto &entry : m_snapshot.value(QStringLiteral("states")).toArray()) {
+        const auto st = entry.toObject();
+        if (st.value(QStringLiteral("id")).toString() == original.id) {
+            const QString mode = st.value(QStringLiteral("pubsubMode")).toString();
+            defaultTopic = st.value(QStringLiteral("effectivePubSubTopic")).toString();
+            defaultSub = st.value(QStringLiteral("effectivePubSubSubscription")).toString();
+            if (mode == QLatin1String("relay")) {
+                defaultModeSummary = QStringLiteral("Instant push: Automatic (default relay)");
+            } else if (mode == QLatin1String("byok") && !defaultTopic.isEmpty()) {
+                defaultModeSummary = QStringLiteral("Instant push: BYOK (%1)").arg(defaultTopic);
+            } else if (mode == QLatin1String("off")) {
+                defaultModeSummary = QStringLiteral("Instant push: Off (polling fallback active)");
+            }
+            break;
+        }
+    }
+    AccountDialogs::AccountEditDialog dialog(original, defaultModeSummary, defaultTopic, defaultSub, this);
     if (dialog.exec() == QDialog::Accepted) {
         const bool stillExists = std::any_of(
             m_remoteConfig.accounts.cbegin(), m_remoteConfig.accounts.cend(),

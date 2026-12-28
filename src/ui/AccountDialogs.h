@@ -7,6 +7,8 @@
 
 class QLabel;
 class QLineEdit;
+class QPushButton;
+class QWidget;
 
 namespace AccountDialogs {
 
@@ -26,6 +28,11 @@ class AccountEditDialog final : public QDialog
 
 public:
     explicit AccountEditDialog(const AccountConfig &account, QWidget *parent = nullptr);
+    AccountEditDialog(const AccountConfig &account,
+                      const QString &defaultModeSummary,
+                      const QString &defaultTopic,
+                      const QString &defaultSubscription,
+                      QWidget *parent = nullptr);
 
     QJsonObject changedPatch() const { return m_patch; }
 
@@ -42,6 +49,8 @@ private:
     QLineEdit *m_displayName = nullptr;
     QLineEdit *m_topic = nullptr;
     QLineEdit *m_subscription = nullptr;
+    QPushButton *m_toggleAdvanced = nullptr;
+    QWidget *m_advancedPanel = nullptr;
     QLabel *m_error = nullptr;
     QJsonObject m_patch;
 };

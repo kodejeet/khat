@@ -442,7 +442,7 @@ void TestSettingsWindow::authorizationBusyAndMessages()
     snapshot.insert("busy", true);
     QVERIFY(window.applySnapshot(snapshot));
     QVERIFY(!add->isEnabled());
-    QCOMPARE(add->text(), QStringLiteral("Authorizing..."));
+    QCOMPARE(add->text(), QStringLiteral("Authorizing…"));
     QVERIFY(!reauth->isEnabled());
     QVERIFY(!remove->isEnabled());
 
@@ -455,7 +455,12 @@ void TestSettingsWindow::authorizationBusyAndMessages()
     snapshot.insert("busy", false);
     QVERIFY(window.applySnapshot(snapshot));
     QVERIFY(add->isEnabled());
-    QCOMPARE(add->text(), QStringLiteral("Add Account..."));
+    QCOMPARE(add->text(), QStringLiteral("Add Account"));
+    auto *editBtn = window.findChild<QPushButton *>(QStringLiteral("accountEditButton"));
+    QVERIFY(editBtn);
+    QCOMPARE(editBtn->text(), QStringLiteral("Edit"));
+    QCOMPARE(reauth->text(), QStringLiteral("Reauthorize"));
+    QCOMPARE(remove->text(), QStringLiteral("Remove"));
     QVERIFY(reauth->isEnabled());
     QVERIFY(remove->isEnabled());
 
@@ -603,18 +608,33 @@ void TestSettingsWindow::partialPatchesAndSystemControls()
     QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "autostart");
     QCOMPARE(commands.last().first().toJsonObject().value("value").toString(), "enable");
 
-    // Pause / Resume toggles cleanly.
+    // Pause / Resume polling and Pub/Sub toggle independently.
+    auto *pubsubPauseBtn = window.findChild<QPushButton *>(QStringLiteral("pauseResumePubSubButton"));
+    QVERIFY(pubsubPauseBtn);
     pauseBtn->click();
     QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "pause");
     snapshot["paused"] = true;
+    snapshot["pollingPaused"] = true;
     QVERIFY(window.applySnapshot(snapshot));
-    QCOMPARE(pauseBtn->text(), QStringLiteral("Resume monitoring"));
+    QCOMPARE(pauseBtn->text(), QStringLiteral("Resume polling"));
+    QCOMPARE(pubsubPauseBtn->text(), QStringLiteral("Pause Pub/Sub"));
+    pubsubPauseBtn->click();
+    QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "pubsub_pause");
+    snapshot["pubsubPaused"] = true;
+    QVERIFY(window.applySnapshot(snapshot));
+    QCOMPARE(pubsubPauseBtn->text(), QStringLiteral("Resume Pub/Sub"));
+    pubsubPauseBtn->click();
+    QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "pubsub_resume");
+    snapshot["pubsubPaused"] = false;
+    QVERIFY(window.applySnapshot(snapshot));
+    QCOMPARE(pubsubPauseBtn->text(), QStringLiteral("Pause Pub/Sub"));
     pauseBtn->click();
     QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "resume");
 
     // Resume only takes effect once the daemon confirms the change.
     QVERIFY(!checkAcc->isEnabled());
     snapshot["paused"] = false;
+    snapshot["pollingPaused"] = false;
     QVERIFY(window.applySnapshot(snapshot));
     QVERIFY(checkAcc->isEnabled());
 

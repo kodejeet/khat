@@ -55,6 +55,7 @@ private slots:
     void checkNow();
     void updateIntervalHint();
     void togglePauseMonitoring();
+    void togglePausePubSub();
     void requestQuit();
 
 private:
@@ -127,6 +128,7 @@ private:
     QCheckBox *m_startAtLogin = nullptr;
     QLabel *m_startAtLoginDesc = nullptr;
     QPushButton *m_pauseResume = nullptr;
+    QPushButton *m_pauseResumePubSub = nullptr;
     QPushButton *m_quitKhat = nullptr;
     QLabel *m_oauthClientValue = nullptr;
     QLabel *m_profileValue = nullptr;

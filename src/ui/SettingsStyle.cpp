@@ -1,13 +1,294 @@
 #include "ui/SettingsStyle.h"
 
+#include <QCache>
 #include <QEnterEvent>
+#include <QImage>
 #include <QPainter>
 #include <QPainterPath>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstring>
 
 namespace SettingsStyle {
 namespace {
+struct LinearColor
+{
+    float r = 0.0f;
+    float g = 0.0f;
+    float b = 0.0f;
+    float a = 0.0f;
+};
+
+const std::array<float, 256> &srgbToLinearLut()
+{
+    static const std::array<float, 256> lut = [] {
+        std::array<float, 256> table{};
+        for (int i = 0; i < 256; ++i) {
+            const float c = static_cast<float>(i) / 255.0f;
+            table[i] = c <= 0.04045f ? c / 12.92f
+                                     : std::pow((c + 0.055f) / 1.055f, 2.4f);
+        }
+        return table;
+    }();
+    return lut;
+}
+
+inline float linearToSrgb(float l)
+{
+    const float c = std::clamp(l, 0.0f, 1.0f);
+    return c <= 0.0031308f ? c * 12.92f
+                           : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+}
+
+inline LinearColor toLinear(const QColor &c)
+{
+    const auto &lut = srgbToLinearLut();
+    const float a = static_cast<float>(c.alpha()) / 255.0f;
+    return {lut[c.red()], lut[c.green()], lut[c.blue()], a};
+}
+
+inline LinearColor premul(const LinearColor &c)
+{
+    return {c.r * c.a, c.g * c.a, c.b * c.a, c.a};
+}
+
+inline LinearColor srcOverPremul(const LinearColor &dst, const LinearColor &srcPremul)
+{
+    const float inv = 1.0f - srcPremul.a;
+    return {
+        srcPremul.r + dst.r * inv,
+        srcPremul.g + dst.g * inv,
+        srcPremul.b + dst.b * inv,
+        srcPremul.a + dst.a * inv,
+    };
+}
+
+inline LinearColor lerpLinear(const LinearColor &a, const LinearColor &b, float t)
+{
+    const float u = 1.0f - t;
+    return {a.r * u + b.r * t, a.g * u + b.g * t, a.b * u + b.b * t, a.a * u + b.a * t};
+}
+
+inline QRgb packPremulSrgb(const LinearColor &p, int x, int y)
+{
+    if (p.a <= 1e-5f) {
+        return qRgba(0, 0, 0, 0);
+    }
+    const float a = std::clamp(p.a, 0.0f, 1.0f);
+    const float invA = 1.0f / a;
+    // Tiny deterministic ordered dither (±0.35 LSB) prevents 8-bit gradient banding.
+    const float bayer = ((x & 1) + 2 * (y & 1) - 1.5f) * (0.24f / 255.0f);
+    const float sr = std::clamp(linearToSrgb(p.r * invA) + bayer, 0.0f, 1.0f);
+    const float sg = std::clamp(linearToSrgb(p.g * invA) + bayer, 0.0f, 1.0f);
+    const float sb = std::clamp(linearToSrgb(p.b * invA) + bayer, 0.0f, 1.0f);
+    const int ai = std::clamp(qRound(a * 255.0f), 0, 255);
+    const int ri = std::clamp(qRound(sr * ai), 0, ai);
+    const int gi = std::clamp(qRound(sg * ai), 0, ai);
+    const int bi = std::clamp(qRound(sb * ai), 0, ai);
+    return qRgba(ri, gi, bi, ai);
+}
+
+struct SdfSample
+{
+    float sd = 0.0f;
+    float nx = 0.0f;
+    float ny = 0.0f;
+};
+
+// Taubin-normalized rounded-superellipse SDF: exact Euclidean distance on
+// straight edges and true circles (p == 2), and uniform-width G2 curvature-
+// continuous squircle shoulders (p ~= 2.6) for cards, buttons, and panels.
+inline SdfSample roundedSuperellipseSd(float px, float py, float hx, float hy, float r, float p)
+{
+    const float sx = px < 0.0f ? -1.0f : 1.0f;
+    const float sy = py < 0.0f ? -1.0f : 1.0f;
+    const float ax = std::fabs(px);
+    const float ay = std::fabs(py);
+    const float bx = std::max(0.0f, hx - r);
+    const float by = std::max(0.0f, hy - r);
+    const float qx = ax - bx;
+    const float qy = ay - by;
+
+    if (qx > 0.0f && qy > 0.0f && r > 0.0f) {
+        if (p <= 2.01f) {
+            const float len = std::hypot(qx, qy);
+            const float inv = 1.0f / std::max(len, 1e-5f);
+            return {len - r, qx * inv * sx, qy * inv * sy};
+        }
+        const float m = std::max(qx, qy);
+        const float u = qx / m;
+        const float v = qy / m;
+        const float up = std::pow(u, p);
+        const float vp = std::pow(v, p);
+        const float sum = up + vp;
+        const float norm = m * std::pow(sum, 1.0f / p);
+        const float gx = std::pow(qx / std::max(norm, 1e-5f), p - 1.0f);
+        const float gy = std::pow(qy / std::max(norm, 1e-5f), p - 1.0f);
+        const float glen = std::max(std::hypot(gx, gy), 1e-5f);
+        return {(norm - r) / glen, (gx / glen) * sx, (gy / glen) * sy};
+    }
+
+    if (qx > qy) {
+        return {qx - r, sx, 0.0f};
+    }
+    return {qy - r, 0.0f, sy};
+}
+
+// 4x4 rotated-grid-inspired stratified subpixel offsets in [-0.5, 0.5].
+constexpr std::array<std::pair<float, float>, 16> kRgssOffsets = {{
+    {-0.4375f, -0.3125f}, {-0.1875f, -0.4375f}, {0.0625f, -0.3125f}, {0.3125f, -0.4375f},
+    {-0.3125f, -0.0625f}, {-0.0625f, -0.1875f}, {0.1875f, -0.0625f}, {0.4375f, -0.1875f},
+    {-0.4375f,  0.1875f}, {-0.1875f,  0.0625f}, {0.0625f,  0.1875f}, {0.3125f,  0.0625f},
+    {-0.3125f,  0.4375f}, {-0.0625f,  0.3125f}, {0.1875f,  0.4375f}, {0.4375f,  0.3125f},
+}};
+
+QCache<QByteArray, QImage> &surfaceCache()
+{
+    static QCache<QByteArray, QImage> cache(24 * 1024 * 1024);
+    return cache;
+}
+
+QImage renderSurfaceSdf(int bw, int bh, float radiusPx, qreal dpr, int pad, const SurfaceSpec &spec)
+{
+    const int totalW = bw + pad * 2;
+    const int totalH = bh + pad * 2;
+    QImage img(totalW, totalH, QImage::Format_ARGB32_Premultiplied);
+    img.setDevicePixelRatio(dpr);
+
+    const float hx = static_cast<float>(bw) * 0.5f;
+    const float hy = static_cast<float>(bh) * 0.5f;
+    const float maxR = std::min(hx, hy);
+    const float r = std::clamp(radiusPx, 0.0f, maxR);
+    // Use true semicircular SDF for pills/circles; smooth G2 squircle for cards/buttons.
+    const float p = (r >= maxR * 0.84f || r < 1.5f) ? 2.0f : 2.6f;
+
+    const LinearColor topLin = toLinear(spec.top);
+    const LinearColor botLin = toLinear(spec.bottom);
+    const bool hasFocus = spec.focusRing && spec.focusColor.alpha() > 0;
+    const bool hasBorder = hasFocus || spec.outerBorder.alpha() > 0;
+    const float borderW = hasFocus ? std::max(1.0f, static_cast<float>(spec.focusWidthPx))
+                                   : (hasBorder ? 1.0f : 0.0f);
+    const LinearColor borderLin = toLinear(hasFocus ? spec.focusColor : spec.outerBorder);
+    const LinearColor hiLin = toLinear(QColor(255, 251, 244, std::clamp(spec.topHighlightAlpha, 0, 255)));
+    const LinearColor loLin = toLinear(QColor(0, 0, 0, std::clamp(spec.bottomShadeAlpha, 0, 255)));
+    const float shScale = (!spec.recessed && spec.shadowAlpha > 0)
+        ? static_cast<float>(spec.shadowAlpha) / 255.0f
+        : 0.0f;
+    const float dprF = static_cast<float>(dpr);
+    const float shOff1 = 0.7f * dprF;
+    const float shSig1 = 1.15f * dprF;
+    const float shOff2 = 1.65f * dprF;
+    const float shSig2 = 2.65f * dprF;
+    const float invBh = bh > 0 ? 1.0f / static_cast<float>(bh) : 0.0f;
+    const float bandLimit = std::max(2.6f, borderW + 1.8f);
+
+    auto evalSample = [&](float sx, float sy) -> LinearColor {
+        const float px = sx - hx;
+        const float py = sy - hy;
+        const SdfSample s = roundedSuperellipseSd(px, py, hx, hy, r, p);
+
+        LinearColor dst{};
+        if (shScale > 0.0f && s.sd > -1.0f) {
+            const float d1 = std::max(0.0f, roundedSuperellipseSd(px, py - shOff1, hx, hy, r, p).sd);
+            const float d2 = std::max(0.0f, roundedSuperellipseSd(px, py - shOff2, hx, hy, r, p).sd);
+            const float g1 = std::exp(-(d1 * d1) / (2.0f * shSig1 * shSig1));
+            const float g2 = std::exp(-(d2 * d2) / (2.0f * shSig2 * shSig2));
+            const float sa = std::clamp(shScale * (0.52f * g1 + 0.34f * g2), 0.0f, 1.0f);
+            dst = {0.0f, 0.0f, 0.0f, sa};
+        }
+
+        if (s.sd <= 0.0f) {
+            const float t = std::clamp(sy * invBh, 0.0f, 1.0f);
+            const LinearColor fill = lerpLinear(topLin, botLin, t);
+            LinearColor body = premul(fill);
+
+            if (hasBorder && s.sd > -borderW) {
+                // Single-pass rim directly blended over fill inside [-borderW, 0]
+                // with zero double-blended exterior halo.
+                body = srcOverPremul(body, premul(borderLin));
+            } else {
+                const float dIn = -(s.sd + borderW);
+                if (dIn >= 0.0f && dIn < 1.15f) {
+                    const float strip = std::clamp(1.0f - dIn / 1.15f, 0.0f, 1.0f);
+                    const float up = std::pow(std::clamp(-s.ny, 0.0f, 1.0f), 1.15f);
+                    const float dn = std::pow(std::clamp(s.ny, 0.0f, 1.0f), 1.15f);
+                    const float wTop = spec.recessed ? dn : up;
+                    const float wBot = spec.recessed ? up : dn;
+                    if (hiLin.a > 0.0f && wTop > 0.001f) {
+                        LinearColor h = hiLin;
+                        h.a *= strip * wTop;
+                        body = srcOverPremul(body, premul(h));
+                    }
+                    if (loLin.a > 0.0f && wBot > 0.001f) {
+                        LinearColor l = loLin;
+                        l.a *= strip * wBot;
+                        body = srcOverPremul(body, premul(l));
+                    }
+                }
+            }
+            dst = srcOverPremul(dst, body);
+        }
+        return dst;
+    };
+
+    for (int y = 0; y < totalH; ++y) {
+        auto *scan = reinterpret_cast<QRgb *>(img.scanLine(y));
+        const float cy = static_cast<float>(y - pad) + 0.5f;
+        for (int x = 0; x < totalW; ++x) {
+            const float cx = static_cast<float>(x - pad) + 0.5f;
+            const SdfSample center = roundedSuperellipseSd(cx - hx, cy - hy, hx, hy, r, p);
+            if (center.sd < -bandLimit) {
+                const float t = std::clamp(cy * invBh, 0.0f, 1.0f);
+                scan[x] = packPremulSrgb(premul(lerpLinear(topLin, botLin, t)), x, y);
+                continue;
+            }
+            if (shScale <= 0.0f && center.sd > 1.5f) {
+                scan[x] = qRgba(0, 0, 0, 0);
+                continue;
+            }
+            if (std::fabs(center.sd) > bandLimit) {
+                scan[x] = packPremulSrgb(evalSample(cx, cy), x, y);
+                continue;
+            }
+            LinearColor acc{};
+            for (const auto &off : kRgssOffsets) {
+                const LinearColor sample = evalSample(cx + off.first, cy + off.second);
+                acc.r += sample.r;
+                acc.g += sample.g;
+                acc.b += sample.b;
+                acc.a += sample.a;
+            }
+            constexpr float inv16 = 1.0f / 16.0f;
+            acc.r *= inv16;
+            acc.g *= inv16;
+            acc.b *= inv16;
+            acc.a *= inv16;
+            scan[x] = packPremulSrgb(acc, x, y);
+        }
+    }
+    return img;
+}
+
+struct SurfaceCacheKey
+{
+    int bw;
+    int bh;
+    int radiusMilli;
+    int dprMilli;
+    int pad;
+    QRgb top;
+    QRgb bottom;
+    QRgb outerBorder;
+    QRgb focusColor;
+    int topHi;
+    int botLo;
+    int shadow;
+    int focusWMilli;
+    quint8 flags;
+};
+
 QColor neutralFocus(int alpha = 108)
 {
     return QColor(232, 228, 219, alpha);
@@ -99,65 +380,80 @@ void paintSurface(QPainter &painter, const QRectF &rawBounds, qreal radius, cons
         return;
 
     const qreal dpr = deviceScale(painter.device());
-    const qreal px = 1.0 / dpr;
-    const QRectF bounds = snapRect(rawBounds, dpr);
-    if (bounds.isEmpty())
+    const int leftPx = qRound(rawBounds.left() * dpr);
+    const int topPx = qRound(rawBounds.top() * dpr);
+    const int rightPx = qRound(rawBounds.right() * dpr);
+    const int bottomPx = qRound(rawBounds.bottom() * dpr);
+    const int bw = rightPx - leftPx;
+    const int bh = bottomPx - topPx;
+    if (bw <= 0 || bh <= 0)
         return;
 
+    // For oversized surfaces (> 2048px), fall back to vector path to bound cache RAM.
+    if (bw > 2048 || bh > 2048) {
+        const qreal px = 1.0 / dpr;
+        const QRectF bounds(leftPx * px, topPx * px, bw * px, bh * px);
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const QPainterPath fillPath = continuousRoundedRect(bounds, radius);
+        QLinearGradient fill(bounds.topLeft(), bounds.bottomLeft());
+        fill.setColorAt(0.0, spec.top);
+        fill.setColorAt(1.0, spec.bottom);
+        painter.fillPath(fillPath, fill);
+        painter.restore();
+        return;
+    }
+
+    const int pad = (!spec.recessed && spec.shadowAlpha > 0)
+        ? qMax(2, static_cast<int>(std::ceil(4.5 * dpr)))
+        : 0;
+    const float radiusPx = static_cast<float>(qMax<qreal>(0.0, radius * dpr));
+
+    SurfaceCacheKey keyData{};
+    keyData.bw = bw;
+    keyData.bh = bh;
+    keyData.radiusMilli = qRound(radiusPx * 1000.0f);
+    keyData.dprMilli = qRound(dpr * 1000.0);
+    keyData.pad = pad;
+    keyData.top = spec.top.rgba();
+    keyData.bottom = spec.bottom.rgba();
+    keyData.outerBorder = spec.outerBorder.rgba();
+    keyData.focusColor = spec.focusColor.rgba();
+    keyData.topHi = spec.topHighlightAlpha;
+    keyData.botLo = spec.bottomShadeAlpha;
+    keyData.shadow = spec.shadowAlpha;
+    keyData.focusWMilli = qRound(spec.focusWidthPx * 1000.0);
+    keyData.flags = (spec.recessed ? 1 : 0) | (spec.focusRing ? 2 : 0);
+    const QByteArray key(reinterpret_cast<const char *>(&keyData), sizeof(keyData));
+
+    QImage *cached = surfaceCache().object(key);
+    if (!cached) {
+        auto *rendered = new QImage(renderSurfaceSdf(bw, bh, radiusPx, dpr, pad, spec));
+        const int cost = qMax(1, static_cast<int>(rendered->sizeInBytes()));
+        surfaceCache().insert(key, rendered, cost);
+        cached = rendered;
+    }
+
     painter.save();
-    painter.setRenderHint(QPainter::Antialiasing, true);
-
-    // 1. Soft 3-pass ambient + contact shadow (no hard band edge).
-    if (!spec.recessed && spec.shadowAlpha > 0) {
-        painter.setPen(Qt::NoPen);
-        const qreal a = spec.shadowAlpha;
-        painter.setBrush(QColor(0, 0, 0, qRound(a * 0.22)));
-        painter.drawPath(continuousRoundedRect(bounds.adjusted(-px * 2.0, px * 1.5, px * 2.0, px * 3.5),
-                                               radius + px * 1.8));
-        painter.setBrush(QColor(0, 0, 0, qRound(a * 0.34)));
-        painter.drawPath(continuousRoundedRect(bounds.adjusted(-px, px, px, px * 2.2),
-                                               radius + px * 0.8));
-        painter.setBrush(QColor(0, 0, 0, qRound(a * 0.44)));
-        painter.drawPath(continuousRoundedRect(bounds.adjusted(0.0, px * 0.5, 0.0, px * 1.2),
-                                               radius));
-    }
-
-    // 2. Main fill clipped to exact continuous rounded silhouette.
-    const QPainterPath fillPath = continuousRoundedRect(bounds, radius);
-    QLinearGradient fill(bounds.topLeft(), bounds.bottomLeft());
-    fill.setColorAt(0.0, spec.top);
-    fill.setColorAt(1.0, spec.bottom);
-    painter.fillPath(fillPath, fill);
-
-    // 3. Exact 1-device-pixel inner highlight & bottom shade (subtracted curve,
-    //    zero overlapping strokes or corner brackets).
-    const QRectF innerBounds = bounds.adjusted(px, px, -px, -px);
-    const QPainterPath innerPath = continuousRoundedRect(innerBounds, qMax<qreal>(0.0, radius - px));
-    painter.save();
-    painter.setClipPath(innerPath, Qt::IntersectClip);
-    if (spec.recessed) {
-        fillInnerEdgeStrip(painter, innerPath, px, QColor(0, 0, 0, spec.bottomShadeAlpha));
-        fillInnerEdgeStrip(painter, innerPath, -px, QColor(255, 251, 244, spec.topHighlightAlpha));
-    } else {
-        fillInnerEdgeStrip(painter, innerPath, px, QColor(255, 251, 244, spec.topHighlightAlpha));
-        fillInnerEdgeStrip(painter, innerPath, -px, QColor(0, 0, 0, spec.bottomShadeAlpha));
-    }
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+    painter.drawImage(QPointF(static_cast<qreal>(leftPx - pad) / dpr,
+                              static_cast<qreal>(topPx - pad) / dpr),
+                      *cached);
     painter.restore();
+}
 
-    // 4. Single crisp 1-device-pixel outer perimeter rim (replaced cleanly when focused).
-    painter.setBrush(Qt::NoBrush);
-    if (spec.focusRing && spec.focusColor.alpha() > 0) {
-        const qreal fw = qMax<qreal>(1.0, spec.focusWidthPx) * px;
-        const QRectF ringRect = bounds.adjusted(fw * 0.5, fw * 0.5, -fw * 0.5, -fw * 0.5);
-        painter.setPen(QPen(spec.focusColor, fw));
-        painter.drawPath(continuousRoundedRect(ringRect, qMax<qreal>(0.0, radius - fw * 0.5)));
-    } else if (spec.outerBorder.alpha() > 0) {
-        const QRectF rimRect = bounds.adjusted(px * 0.5, px * 0.5, -px * 0.5, -px * 0.5);
-        painter.setPen(QPen(spec.outerBorder, px));
-        painter.drawPath(continuousRoundedRect(rimRect, qMax<qreal>(0.0, radius - px * 0.5)));
-    }
-
-    painter.restore();
+void paintCircleSdf(QPainter &painter, const QRectF &bounds, const QColor &top,
+                    const QColor &bottom, const QColor &border,
+                    int topHighlightAlpha, int shadowAlpha)
+{
+    SurfaceSpec spec;
+    spec.top = top;
+    spec.bottom = bottom;
+    spec.outerBorder = border;
+    spec.topHighlightAlpha = topHighlightAlpha;
+    spec.bottomShadeAlpha = 0;
+    spec.shadowAlpha = shadowAlpha;
+    paintSurface(painter, bounds, qMin(bounds.width(), bounds.height()) * 0.5, spec);
 }
 
 void paintWindowShell(QPainter &painter, const QRectF &rawRect, qreal radius,
@@ -275,7 +571,7 @@ void paintButton(QPainter &painter, const QRectF &rect, qreal dpr, ButtonRole ro
         return;
     }
 
-    const QRectF bounds = snapRect(rect.adjusted(px * 2.0, px, -px * 2.0, -px * 3.5), dpr);
+    const QRectF bounds = snapRect(rect.adjusted(px * 2.0, px, -px * 2.0, -px * 3.0), dpr);
     QColor ink;
 
     if (role == ButtonRole::Primary) {
@@ -584,23 +880,9 @@ QSize StatusDot::sizeHint() const
 void StatusDot::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const qreal dpr = deviceScale(this);
-    const qreal px = 1.0 / dpr;
     const QRectF dot(1.5, 1.5, 7.0, 7.0);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(0, 0, 0, 72));
-    painter.drawEllipse(dot.translated(0.0, px * 0.8));
-
-    QLinearGradient fill(dot.topLeft(), dot.bottomLeft());
-    fill.setColorAt(0.0, m_color.lighter(110));
-    fill.setColorAt(1.0, m_color.darker(108));
-    painter.setBrush(fill);
-    painter.drawEllipse(dot);
-
-    painter.setBrush(Qt::NoBrush);
-    painter.setPen(QPen(QColor(255, 255, 245, 42), px));
-    painter.drawArc(dot.adjusted(px * 0.6, px * 0.6, -px * 0.6, -px * 0.6), 35 * 16, 110 * 16);
+    paintCircleSdf(painter, dot, m_color.lighter(110), m_color.darker(108),
+                   QColor(0, 0, 0, 0), 48, 72);
 }
 
 ActionButton::ActionButton(Role role, const QString &text, QWidget *parent)
@@ -936,7 +1218,7 @@ void Switch::paintEvent(QPaintEvent *)
     trackSpec.recessed = true;
     paintSurface(painter, track, trackR, trackSpec);
 
-    // Smooth porcelain-like circular thumb clipped cleanly within the track.
+    // Smooth porcelain-like circular thumb rendered via linear-light analytic SDF.
     const qreal pad = 2.0;
     const qreal thumbH = track.height() - pad * 2.0;
     const qreal thumbW = down ? thumbH + 3.0 : thumbH;
@@ -944,35 +1226,24 @@ void Switch::paintEvent(QPaintEvent *)
     const QRectF thumb(thumbX, track.top() + pad, thumbW, thumbH);
     const qreal thumbR = thumbH * 0.5;
 
-    painter.save();
-    painter.setClipPath(continuousRoundedRect(track, trackR), Qt::IntersectClip);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(0, 0, 0, enabled ? 32 : 16));
-    painter.drawRoundedRect(thumb.adjusted(-px * 0.6, px * 0.6, px * 0.6, px * 1.4), thumbR + px * 0.5, thumbR + px * 0.5);
-    painter.setBrush(QColor(0, 0, 0, enabled ? 52 : 22));
-    painter.drawRoundedRect(thumb.translated(0.0, px * 0.7), thumbR, thumbR);
-    painter.restore();
-
-    QPainterPath thumbPath;
-    thumbPath.addRoundedRect(thumb, thumbR, thumbR);
-    QLinearGradient knob(thumb.topLeft(), thumb.bottomLeft());
+    SurfaceSpec thumbSpec;
     if (!enabled) {
-        knob.setColorAt(0.0, QColor(0x7c7870));
-        knob.setColorAt(1.0, QColor(0x6e6a63));
+        thumbSpec.top = QColor(0x7c7870);
+        thumbSpec.bottom = QColor(0x6e6a63);
+        thumbSpec.topHighlightAlpha = 32;
+        thumbSpec.shadowAlpha = 18;
     } else if (checked) {
-        knob.setColorAt(0.0, QColor(0xf6f3ed));
-        knob.setColorAt(1.0, QColor(0xe4e0d8));
+        thumbSpec.top = QColor(0xf6f3ed);
+        thumbSpec.bottom = QColor(0xe4e0d8);
+        thumbSpec.topHighlightAlpha = 130;
+        thumbSpec.shadowAlpha = 52;
     } else {
-        knob.setColorAt(0.0, QColor(m_hovered ? 0xc2bdb4 : 0xada89f));
-        knob.setColorAt(1.0, QColor(m_hovered ? 0xaba69d : 0x99948c));
+        thumbSpec.top = QColor(m_hovered ? 0xc2bdb4 : 0xada89f);
+        thumbSpec.bottom = QColor(m_hovered ? 0xaba69d : 0x99948c);
+        thumbSpec.topHighlightAlpha = 64;
+        thumbSpec.shadowAlpha = 48;
     }
-    painter.fillPath(thumbPath, knob);
-
-    // Subtle subtracted 1-device-pixel top sheen on the thumb (zero jagged border!).
-    painter.save();
-    painter.setClipPath(thumbPath, Qt::IntersectClip);
-    fillInnerEdgeStrip(painter, thumbPath, px, QColor(255, 255, 252, checked ? 150 : 62));
-    painter.restore();
+    paintSurface(painter, thumb, thumbR, thumbSpec);
 }
 
 WindowControlButton::WindowControlButton(Kind kind, QWidget *parent)
