@@ -2,14 +2,13 @@
 
 #include "ipc/IpcProtocol.h"
 
+#include <QLocalSocket>
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
 #include <QTimer>
 
 #include <functional>
-
-class QLocalSocket;
 
 // Manages the single attached khat-settings window over a QLocalSocket handed
 // off by SingleInstance. Also launches khat-settings on demand when the CLI or

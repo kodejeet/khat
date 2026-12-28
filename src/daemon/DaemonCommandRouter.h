@@ -5,13 +5,13 @@
 
 #include <QHash>
 #include <QJsonObject>
+#include <QLocalSocket>
 #include <QObject>
 #include <QPointer>
 
 #include <functional>
 
 class AppController;
-class QLocalSocket;
 class UiSession;
 
 // Routes legacy v1 text commands and JSON-lines v2 IPC requests between
