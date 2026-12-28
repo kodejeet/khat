@@ -119,6 +119,7 @@ class TestNotifications : public QObject
 
 private slots:
     void contentFormatting();
+    void snippetHtmlEntityDecoding();
     void sentenceTruncation();
     void senderDisplay();
     void serviceActivationAndUrlValidation();
@@ -174,6 +175,47 @@ void TestNotifications::contentFormatting()
              QStringLiteral("abc") + QChar(0x2026));
     const QString emoji = QString::fromUtf8("\xF0\x9F\x98\x80");
     QCOMPARE(notificationTruncate(emoji, 1), QString(QChar(0x2026)));
+}
+
+void TestNotifications::snippetHtmlEntityDecoding()
+{
+    QCOMPARE(notificationDecodeHtmlEntities(
+                 QStringLiteral("R-&gt;D: It&#39;s &quot;A &amp; B&quot; &lt;ok&gt;&nbsp;now")),
+             QStringLiteral("R->D: It's \"A & B\" <ok> now"));
+    QCOMPARE(notificationDecodeHtmlEntities(QStringLiteral("&apos;&#x27;&#x1F600;")),
+             QStringLiteral("''") + QString::fromUtf8("\xF0\x9F\x98\x80"));
+    // Single-pass only: double-encoded entities decode one layer.
+    QCOMPARE(notificationDecodeHtmlEntities(QStringLiteral("&amp;lt;tag&amp;gt;")),
+             QStringLiteral("&lt;tag&gt;"));
+    // Invalid or unterminated entities pass through untouched.
+    QCOMPARE(notificationDecodeHtmlEntities(
+                 QStringLiteral("&unknown; &#xZZ; &#99999999; &#0; &#xD800; a & b &")),
+             QStringLiteral("&unknown; &#xZZ; &#99999999; &#0; &#xD800; a & b &"));
+
+    const MessageSummary message = makeMessage(
+        QStringLiteral("ent-1"), QStringLiteral("Sender &gt; Team <s@example.com>"),
+        QStringLiteral("Subject &gt; raw"),
+        QStringLiteral("R-&gt;D It&#39;s &lt;b&gt;plain&lt;/b&gt; &amp; &amp;lt;lit&amp;gt;"));
+    const NotificationContent content = buildNotificationContent(
+        message, QStringLiteral("user@example.com"), true, false);
+    // Subject and sender are raw headers (not HTML-decoded); snippet is decoded
+    // once and then Pango-escaped once.
+    QCOMPARE(content.summary, QStringLiteral("Sender &gt; Team"));
+    QCOMPARE(content.body,
+             QStringLiteral("Subject &amp;gt; raw\n"
+                            "R-&gt;D It's &lt;b&gt;plain&lt;/b&gt; &amp; &amp;lt;lit&amp;gt;"));
+
+    // Decoded length governs truncation so entities are not split or counted raw.
+    MessageSummary boundary;
+    boundary.id = QStringLiteral("ent-2");
+    boundary.subject = QStringLiteral("S");
+    boundary.snippet = QString(kNotificationPreviewLength - 1, QLatin1Char('x'))
+        + QStringLiteral("&#39;");
+    const NotificationContent exact = buildNotificationContent(
+        boundary, QStringLiteral("user@example.com"), true, false);
+    QCOMPARE(exact.body,
+             QStringLiteral("S\n") + QString(kNotificationPreviewLength - 1, QLatin1Char('x'))
+                 + QLatin1Char('\''));
 }
 
 void TestNotifications::sentenceTruncation()

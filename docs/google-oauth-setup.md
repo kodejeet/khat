@@ -153,10 +153,12 @@ navigation varies, but the required settings are the same.
    https://www.googleapis.com/auth/gmail.readonly
    ```
 
-   For [optional inbox events](#optional-inbox-events), also add
-   `https://www.googleapis.com/auth/pubsub` in Google Cloud. Leave the
-   local OAuth client scope set to Gmail read-only. Khat requests Pub/Sub
-   access only when you reauthorize an account configured for inbox events.
+   For [optional inbox events](#optional-inbox-events), Mode A push relay adds
+   `openid email` (ID token only; Gmail tokens are never sent to the relay),
+   while Mode B BYOK direct pull adds `https://www.googleapis.com/auth/pubsub`
+   in Google Cloud. Leave the local OAuth client scope set to Gmail read-only;
+   khat requests `openid email` or `pubsub` as needed when adding or
+   reauthorizing an account for push.
 
 You do not need to add a web redirect URI. The application uses a Desktop OAuth
 client and an ephemeral loopback port.
@@ -307,7 +309,7 @@ Notes:
 
 Use the built-in client unless you deliberately created an override above.
 
-1. In **Settings → Accounts**, choose **Add Account...**. While the flow is
+1. In **Settings → Accounts**, choose **Add Account**. While the flow is
    running, the account buttons are disabled and the window shows progress.
 2. The app generates a random PKCE verifier, an S256 challenge, and a random
    `state` value.
@@ -334,7 +336,9 @@ Service item, and deletes local synchronization state.
 
 The implementation uses the authorization-code flow only. It does not use the
 deprecated out-of-band (copy/paste) flow, a custom URI scheme, or the implicit
-flow. It does not request an identity scope just to learn the email address.
+flow. When polling-only, it does not request an identity scope just to learn the
+email address; Mode A push relay requests `openid email` solely to authenticate
+against the stateless SSE relay with an OIDC ID token.
 
 ## 7. Token lifecycle, revocation, and security
 
@@ -365,7 +369,7 @@ flow. It does not request an identity scope just to learn the email address.
 For a normal installation using the built-in Desktop client:
 
 1. unlock your login keyring;
-2. open khat Settings, choose **Add Account...**, and complete Google's consent
+2. open khat Settings, choose **Add Account**, and complete Google's consent
    screen in your browser;
 3. optionally enable the systemd user service after authorization succeeds.
 
@@ -419,8 +423,22 @@ result, or keyring item exists in this repository.
 
 ## Optional inbox events
 
-Inbox events are optional; the default configuration only polls. Use inbox
-events with a personal Cloud project and a **dedicated topic and pull
+khat supports two instant-push modes (`pubsub.mode` = `auto|relay|byok|off`),
+falling back to interval polling (default 10 minutes) whenever push is
+unconfigured, paused, or failing:
+
+- **Mode A — push relay (recommended for multi-user builds):** deploy
+  `relay/server.mjs` behind HTTPS on a verified domain and configure
+  `KHAT_DEFAULT_RELAY_URL` (or `khat pubsub relay <https-url>`). khat requests
+  `openid email` alongside `gmail.readonly`, sends only the OIDC ID token to
+  the relay (never your Gmail token), and wakes immediately on SSE hints.
+- **Mode B — BYOK direct Pub/Sub:** set a default project via
+  `KHAT_DEFAULT_PUBSUB_PROJECT_ID` or `khat pubsub project <gcp-project-id>` so
+  khat auto-derives per-account topics (`khat-<id12>`) and pull subscriptions
+  (`...-sub`) without email addresses in resource names, or override resources
+  explicitly per account.
+
+For Mode B, use a personal Cloud project and a **dedicated topic and pull
 subscription for each mailbox**. The signed-in Google account must be able to
 pull and acknowledge messages on its subscription. Khat rejects configurations
 where two accounts share a topic or subscription, or where a subscription is in
@@ -428,25 +446,27 @@ a different project from its topic.
 
 1. Enable the Cloud Pub/Sub API in the project that owns the desktop OAuth client.
 2. For each mailbox, create a private topic and its own pull subscription, for
-   example `khat-gmail-a` with the default subscription `khat-gmail-a-sub`.
+   example `khat-<id12>` with the default subscription `khat-<id12>-sub`.
    Give the Gmail service account
    `gmail-api-push@system.gserviceaccount.com` the **Pub/Sub Publisher** role
    on that topic only. Do not reuse a topic or subscription for another
    mailbox, device, or user.
-3. Select the mailbox in **Accounts → Edit…**. Enter the full **Pub/Sub topic**
-   and **Pub/Sub subscription** paths and choose **Save**. If the pull
-   subscription is named `<topic-name>-sub`, leave its field blank. To use
-   the CLI, replace the address and project ID in this example.
+3. Select the mailbox in **Accounts → Edit**. Expand **Advanced / Custom BYOK
+   Pub/Sub** to enter explicit **Pub/Sub topic** and **Pub/Sub subscription**
+   paths and choose **Save** (leave the subscription blank for `<topic-name>-sub`).
+   To use the CLI, replace the address and project ID in this example.
 
    ```sh
    khat account pubsub set studio@example.com --topic projects/your-project-id/topics/khat-gmail-a
    ```
 
-4. Choose **Accounts → Reauthorize…** or run `khat account reauthorize studio@example.com`.
+4. Choose **Accounts → Reauthorize** or run `khat account reauthorize studio@example.com`.
    Grant both Gmail read-only and `https://www.googleapis.com/auth/pubsub`.
    The Pub/Sub scope permits management actions subject to the user's Cloud
-   permissions. Khat uses it for pull and acknowledgement only. No service
-   account key, public webhook, gcloud process, or additional daemon is needed.
+   permissions. Khat uses it for pull and acknowledgement only. If declined
+   during **Add Account**, khat continues with polling automatically. No
+   service account key, public webhook, gcloud process, or additional daemon is
+   needed.
 5. Check **Settings → Status**. Look for **Listening** in the **Pub/Sub** row. The user
    service journal records the first acknowledged event's timing. A new watch
    produces a startup event even without new mail. This measures the route from

@@ -126,7 +126,7 @@ Suggested recording sequence:
    privacy-policy link.
 2. Open **khat Settings** and show the Accounts section, including the in-product
    privacy notice and read-only disclosure.
-3. Click **Add Account...** and walk through the complete Google sign-in and
+3. Click **Add Account** and walk through the complete Google sign-in and
    consent flow for Gmail read-only. The default flow requests
    `gmail.readonly`. To demonstrate the optional inbox-events mode (and the
    declared `pubsub` scope), configure a demo account with its own private
@@ -141,7 +141,7 @@ Suggested recording sequence:
    notification. Use a clean demo mailbox/test message without personal data.
 6. Show the Status section and the absence of any send, delete, compose, or modify
    message actions.
-7. Optionally show **Remove...** and confirm the app's disconnect/revoke flow.
+7. Optionally show **Remove** and confirm the app's disconnect/revoke flow.
 
 Keep the video focused (roughly 2–4 minutes is sufficient), with clear English
 voiceover or captions.
@@ -165,9 +165,12 @@ khat's architecture is deliberately local-first:
 - There is no developer-operated backend, cloud database, telemetry, crash
   reporter, or server-side proxy. Requests go directly from the desktop app to
   Google over HTTPS.
-- Optional Pub/Sub uses a private topic and dedicated subscription owned by the
-  user; khat pulls from it directly, acknowledges only verified own-mailbox
-  events, and has no developer relay.
+- Mode B (BYOK) Pub/Sub uses a private topic and dedicated subscription owned
+  by the user; khat pulls from it directly, acknowledges only verified
+  own-mailbox events, and has no developer relay. If a Mode A push relay
+  (`relay/server.mjs`) is later deployed on a verified domain, it receives only
+  an OIDC ID token (`openid email`) and Gmail `emailAddress` / `historyId` wake
+  hints — never Gmail access tokens or message content.
 
 That architecture is a reasonable basis to ask Google whether a server-side
 CASA assessment applies, but it is **not a confirmed exemption**. Google's

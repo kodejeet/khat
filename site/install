@@ -764,7 +764,7 @@ NEXT
 
 Next steps (GUI only):
   $GUI_BIN                     Open Settings (or launch "khat" from Applications)
-  Connect your Gmail account under Accounts -> Add Account...
+  Connect your Gmail account under Accounts -> Add Account
   Manage background mode, login autostart, pause/resume, and quit under System.
 NEXT
             ;;

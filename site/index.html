@@ -93,7 +93,7 @@
       <article>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h10m6 0h2"/><circle cx="9" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></svg>
         <h2>Alerts on your terms</h2>
-        <p>Hide snippets, choose a check interval and send a test alert. Pause monitoring when you need quiet.</p>
+        <p>Hide snippets, choose a check interval and send a test alert. Pause polling or Pub/Sub independently when you need quiet.</p>
       </article>
       <article>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3 8 8 11 5-3 8-6 8-11V5zM8.5 12l2.4 2.4 4.7-5"/></svg>
@@ -135,8 +135,8 @@
         </details>
         <details>
           <summary>When will I get alerts?</summary>
-          <p>The first sync skips existing mail. After that, khat checks for new messages every three hours by default. Choose an interval from five minutes to 24 hours, or use <strong>Status → Check now</strong> at any time.</p>
-          <p>For event-driven checks, you can set up <a href="https://github.com/kodejeet/khat/blob/main/docs/google-oauth-setup.md#optional-inbox-events">optional inbox events</a> with a private Google Cloud Pub/Sub subscription.</p>
+          <p>The first sync skips existing mail. After that, khat checks for new messages every 10 minutes by default. Choose an interval from five minutes to 24 hours, or use <strong>Status → Check now</strong> at any time.</p>
+          <p>When a push relay or default BYOK project is configured, khat delivers instant inbox events and falls back to polling automatically. You can also configure <a href="https://github.com/kodejeet/khat/blob/main/docs/google-oauth-setup.md#optional-inbox-events">BYOK Google Cloud Pub/Sub</a> per account.</p>
         </details>
         <details>
           <summary>Can I close Settings and keep receiving mail?</summary>

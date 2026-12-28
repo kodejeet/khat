@@ -28,6 +28,86 @@ QString notificationSingleLine(const QString &text)
     return result.trimmed();
 }
 
+QString notificationDecodeHtmlEntities(const QString &text)
+{
+    if (!text.contains(QLatin1Char('&'))) {
+        return text;
+    }
+
+    QString result;
+    result.reserve(text.size());
+    const qsizetype size = text.size();
+
+    for (qsizetype i = 0; i < size; ++i) {
+        const QChar ch = text.at(i);
+        if (ch != QLatin1Char('&')) {
+            result.append(ch);
+            continue;
+        }
+
+        qsizetype semi = -1;
+        const qsizetype maxEnd = qMin(size, i + 12);
+        for (qsizetype j = i + 1; j < maxEnd; ++j) {
+            const QChar candidate = text.at(j);
+            if (candidate == QLatin1Char(';')) {
+                semi = j;
+                break;
+            }
+            if (candidate == QLatin1Char('&')) {
+                break;
+            }
+        }
+
+        if (semi <= i + 1) {
+            result.append(ch);
+            continue;
+        }
+
+        const QStringView entity(text.constData() + i + 1, semi - i - 1);
+        bool decoded = true;
+        if (entity == QLatin1StringView("amp")) {
+            result.append(QLatin1Char('&'));
+        } else if (entity == QLatin1StringView("lt")) {
+            result.append(QLatin1Char('<'));
+        } else if (entity == QLatin1StringView("gt")) {
+            result.append(QLatin1Char('>'));
+        } else if (entity == QLatin1StringView("quot")) {
+            result.append(QLatin1Char('"'));
+        } else if (entity == QLatin1StringView("apos")) {
+            result.append(QLatin1Char('\''));
+        } else if (entity == QLatin1StringView("nbsp")) {
+            result.append(QLatin1Char(' '));
+        } else if (entity.startsWith(QLatin1Char('#'))) {
+            const bool hex = entity.size() > 2
+                && (entity.at(1) == QLatin1Char('x') || entity.at(1) == QLatin1Char('X'));
+            const QStringView digits = entity.mid(hex ? 2 : 1);
+            bool ok = !digits.isEmpty();
+            const uint codePoint = ok ? digits.toUInt(&ok, hex ? 16 : 10) : 0;
+            if (ok && codePoint > 0 && codePoint <= 0x10FFFFu
+                && !(codePoint >= 0xD800u && codePoint <= 0xDFFFu)) {
+                if (codePoint <= 0xFFFFu) {
+                    result.append(QChar(static_cast<char16_t>(codePoint)));
+                } else {
+                    const char32_t scalar = static_cast<char32_t>(codePoint);
+                    result.append(QString::fromUcs4(&scalar, 1));
+                }
+            } else {
+                decoded = false;
+            }
+        } else {
+            decoded = false;
+        }
+
+        if (decoded) {
+            i = semi;
+        } else {
+            result.append(ch);
+        }
+    }
+
+    return result;
+}
+
 QString notificationTruncate(const QString &text, int maxLength)
 {
     if (maxLength <= 0) {
@@ -136,8 +216,12 @@ NotificationContent buildNotificationContent(const MessageSummary &message,
                                                           kNotificationSubjectLength));
 
     if (showPreview) {
+        // Gmail returns snippet already HTML-entity-encoded (e.g. &gt;, &#39;,
+        // &amp;); decode once before measuring/truncating so the final Pango
+        // escape below never double-escapes it.
         const QString preview = notificationTruncateSentences(
-            notificationSingleLine(message.snippet), kNotificationPreviewLength);
+            notificationSingleLine(notificationDecodeHtmlEntities(message.snippet)),
+            kNotificationPreviewLength);
         if (!preview.isEmpty()) {
             lines.append(preview);
         }

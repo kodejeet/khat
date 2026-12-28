@@ -22,6 +22,7 @@ constexpr int kNotificationSubjectLength = 120;
 constexpr int kNotificationPreviewLength = 160;
 
 QString notificationSingleLine(const QString &text);
+QString notificationDecodeHtmlEntities(const QString &text);
 QString notificationTruncate(const QString &text, int maxLength);
 // Sentence-aware variant for notification bodies: keeps whole sentences inside
 // the limit and appends "…" only when text was actually cut.

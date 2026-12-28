@@ -33,7 +33,7 @@ and the graphical Settings frontend
 are independently optional clients of
 .BR khatd .
 .PP
-Checks run on a quiet schedule (three hours by default, configurable between
+Checks run on a quiet schedule (10 minutes by default, configurable between
 5 minutes and 24 hours) and read Gmail's incremental history feed. Only
 message metadata (sender, subject, short preview) is fetched; bodies and
 attachments are never downloaded. OAuth tokens are stored in the desktop
@@ -109,7 +109,26 @@ Cloud project; omitting \fB\-\-subscription\fP defaults to
 \fB<topic>\-sub\fP.
 .TP
 .B account pubsub clear \fIid|email\fP [\-\-json]
-Remove Pub/Sub configuration from an account and return it to interval polling.
+Remove explicit Pub/Sub overrides from an account and return it to defaults.
+.SS Push Transport (Pub/Sub)
+.TP
+.B pubsub status [\-\-json]
+Show whether Pub/Sub push is enabled or paused, active mode, relay status, and
+default BYOK project.
+.TP
+.B pubsub pause [\-\-json] | resume [\-\-json]
+Pause or resume Pub/Sub push listeners independently of scheduled polling.
+.TP
+.B pubsub mode auto|relay|byok|off [\-\-json]
+Select the push transport mode (\fBauto\fP prefers Mode A relay, then Mode B
+BYOK, falling back to polling).
+.TP
+.B pubsub project \fIgcp\-project\-id|clear\fP [\-\-json]
+Set or clear the default GCP project ID used to auto-derive per-account BYOK
+topics (\fBkhat\-<id12>\fP) and subscriptions (\fB...\-sub\fP).
+.TP
+.B pubsub relay \fIhttps\-url|clear\fP [\-\-json]
+Set or clear the Mode A HTTPS SSE push relay URL override.
 .SS Notifications
 .TP
 .B notify show [\-\-json]
@@ -175,9 +194,10 @@ returns exit code 7.
 Restart the background daemon.
 .TP
 .B service pause [\-\-json] | resume [\-\-json]
-Pause or resume polling and Pub/Sub listeners without stopping \fBkhatd\fP.
-Pausing cancels in-flight syncs immediately and persists across token
-refresh, config changes, reconnect, and suspend/resume until explicitly resumed.
+Pause or resume scheduled polling without stopping \fBkhatd\fP or Pub/Sub push
+listeners. Use \fBkhat pubsub pause|resume\fP to control Pub/Sub independently.
+Pausing persists across token refresh, config changes, reconnect, and
+suspend/resume until explicitly resumed.
 .TP
 .B service background on|off [\-\-json]
 Set \fBrun_in_background\fP.
@@ -236,7 +256,8 @@ Show version and exit.
 .SH FILES
 .TP
 .I ~/.config/khat/config.json
-Accounts, notification preferences, and \fBrun_in_background\fP.
+Accounts, notification preferences (including \fBpolling_enabled\fP),
+\fBpubsub\fP transport settings, and \fBrun_in_background\fP.
 .TP
 .I ~/.config/khat/oauth\-client.json
 Optional custom Google OAuth desktop client credentials (mode 0600).

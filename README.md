@@ -51,13 +51,16 @@
   independently optional CLI (`khat`) and Settings GUI (`khat-settings`)
   frontends that load only when used
 - **Low-frequency, but instant on demand** — background checks default to every
-  3 hours (configurable 5 min – 24 h), and a manual check is immediate because
-  khat reads Gmail's change feed instead of waiting for search indexing
-- **Optional inbox events** — [use a private Pub/Sub topic and dedicated
-  subscription per account](docs/google-oauth-setup.md#optional-inbox-events)
-  to wake the existing mail checker. While the listener is healthy, normal
-  polling pauses and a daily safety check plus watch renewal continue; failures
-  fall back to normal polling.
+  10 minutes (configurable 5 min – 24 h), and a manual check is immediate
+  because khat reads Gmail's change feed instead of waiting for search indexing
+- **Automatic inbox events with polling fallback** — when a push relay (Mode A,
+  `openid email` ID-token auth — Gmail tokens never leave your device) or a
+  default BYOK Google Cloud project (Mode B, auto-derived per-account topics)
+  is configured, khat listens for instant wake hints and falls back to interval
+  polling automatically on any failure. Pause scheduled polling and Pub/Sub
+  independently in **System** or via the CLI. Per-account overrides remain
+  available under **Advanced / Custom BYOK Pub/Sub**. See
+  [Google Cloud and OAuth setup](docs/google-oauth-setup.md#optional-inbox-events).
 - **Privacy** — Gmail access stays read-only. The GNOME Keyring stores credentials.
 - **Multi-account** — connect multiple Gmail accounts in one place; each
   notification shows sender, subject, and a short preview, and clicking opens
@@ -184,13 +187,13 @@ No Google Cloud project or OAuth client file is required: khat includes its own
 Google Desktop OAuth client.
 
 Open **khat** from Applications or run `~/.local/bin/khat-settings`, then choose
-**Accounts → Add Account…**. For CLI-only installs, run `khat account add`.
+**Accounts → Add Account**. For CLI-only installs, run `khat account add`.
 Finish signing in through your browser. khat uses PKCE and stores the refresh
 token in GNOME Keyring. The first sync records existing mail silently.
 
 Google has not yet verified khat. You may see its “unverified
 app” warning, and Testing-mode projects can expire authorizations after seven
-days. Reauthorize from **Settings → Accounts → Reauthorize...** if needed. A
+days. Reauthorize from **Settings → Accounts → Reauthorize** if needed. A
 custom Desktop client can still be supplied at
 `~/.config/khat/oauth-client.json` for forks or self-hosted projects; see
 [docs/google-oauth-setup.md](docs/google-oauth-setup.md) for the optional
@@ -202,6 +205,7 @@ Google Cloud setup.
 khat status [--json]            # show daemon, sync, and account status (read-only)
 khat check [--account ID|EMAIL] # trigger immediate Gmail check
 khat account list|add|remove|reauthorize|enable|disable|rename|pubsub ...
+khat pubsub status|pause|resume|mode|project|relay
 khat notify show|enable|disable|preview|updates|interval|test
 khat config show|get|set|validate|path
 khat oauth status               # read-only OAuth client & grant diagnostics
@@ -252,10 +256,13 @@ See `man khat` for full CLI documentation.
 - **Read-only**: khat uses the `gmail.readonly` scope and requests message
   metadata and a short snippet only — full bodies and attachments are never
   fetched or stored.
-- **Network access** — Google OAuth and Gmail over HTTPS. Opting in to inbox
-  events adds the Pub/Sub scope and `pubsub.googleapis.com`. Each account uses
-  its own private topic and dedicated subscription; foreign or malformed events
-  are never acknowledged and fall back to polling. Khat sends no telemetry.
+- **Network access** — Google OAuth and Gmail over HTTPS. Mode A push relay
+  (when configured) adds `openid email` for ID-token auth and streams wake
+  hints only — your Gmail token is never sent to the relay. Mode B BYOK inbox
+  events add the Pub/Sub scope and `pubsub.googleapis.com` using auto-derived
+  or custom per-account topics and dedicated subscriptions; foreign or
+  malformed events are never acknowledged and fall back to polling. Khat sends
+  no telemetry.
 - **Secrets in the keyring**: OAuth tokens live in the GNOME Keyring and are
   never written to files or logs; state files have owner-only permissions, and
   removing an account revokes the grant.
