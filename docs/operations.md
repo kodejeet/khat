@@ -37,7 +37,7 @@ listener uses the fallback-only mode described below.
    message ID is unique per account, so repeated checks and restarts do not
    notify twice.
 6. **Next check.** A successful check schedules that account after the
-   configured interval (5–1440 minutes, default 180) or, while its Pub/Sub
+   configured interval (5–1440 minutes, default 10) or, while its Pub/Sub
    listener is healthy, after the 24-hour safety interval. A failed account
    uses bounded exponential backoff while successful accounts keep their normal
    cadence; a later success resets the backoff.
@@ -78,19 +78,19 @@ than a hard free quota.
 
 ### Default-volume estimate
 
-A 180-minute interval gives approximately eight scheduled checks per account
-per day, excluding the startup check, manual checks, reconnects, and retries.
-Counting one startup check, an account with a valid cursor uses roughly nine
-history requests per day when no new mail arrives; listing-based checks (the
-baseline, or after a cursor aged out) cost the same per check. These estimates
-assume polling; an account with a healthy Pub/Sub listener normally uses only
-one safety history check per day plus event-driven checks:
+A 10-minute interval gives 144 scheduled checks per account per day, excluding
+the startup check, manual checks, reconnects, and retries. Counting one startup
+check, an account with a valid cursor uses roughly 145 history requests per day
+when no new mail arrives; listing-based checks (the baseline, or after a cursor
+aged out) cost the same per check. These estimates assume polling; an account
+with a healthy Pub/Sub listener normally uses only one safety history check per
+day plus event-driven checks:
 
 | Scenario per day | Requests | Quota units |
 | --- | ---: | ---: |
-| No new matching mail | 9 history (or list) | 45 |
-| 20 new matching messages | 9 history + 20 metadata (one listing replaces one history call and adds one profile read) | 445 |
-| 100 new matching messages | 9 history + 100 metadata | 2,045 |
+| No new matching mail | 145 history (or list) | 725 |
+| 20 new matching messages | 145 history + 20 metadata (one listing replaces one history call and adds one profile read) | 1,125 |
+| 100 new matching messages | 145 history + 100 metadata | 2,725 |
 
 These numbers assume one list page per check. More than 100 matching messages
 in the 24-hour overlap require another list page (5 units each). A very large
@@ -111,23 +111,41 @@ authorized, expect roughly one refresh per account per access-token lifetime
 (often about an hour) while the app is running, plus retries after failures. The
 automated tests use fake OAuth endpoints and do not make these requests.
 
-### Optional inbox events and fallback-only polling
+### Inbox events and fallback-only polling
 
-When notifications are enabled, a Pub/Sub grant exists, and an account's
+khat supports two push transports (`pubsub.mode` = `auto | relay | byok | off`),
+and automatically falls back to scheduled interval polling if push is
+unconfigured, paused, or failing:
+
+- **Mode A — push relay (`RelayPush`, default when configured):** uses a
+  stateless HTTPS SSE relay (`relay/server.mjs`) authenticated with an OIDC ID
+  token (`openid email`). Your Gmail `gmail.readonly` token is never sent to
+  the relay. khat calls Gmail `users.watch` daily and wakes immediately on
+  incoming hints.
+- **Mode B — direct BYOK Pub/Sub (`GmailPush`):** uses your own Google Cloud
+  project and the `https://www.googleapis.com/auth/pubsub` scope. When a
+  default `project_id` is configured, khat auto-derives per-account topics
+  (`khat-<id12>`) and subscriptions (`...-sub`) without placing email addresses
+  in resource names; explicit overrides remain available per account.
+
+When notifications are enabled, a push transport is ready, and an account's
 listener is healthy (**Listening**), khat pauses that account's normal interval
 polling. It still renews the Gmail watch daily and performs a daily safety sync.
-The listener keeps one Pub/Sub pull request open at a time (Google may hold an
-idle long-poll for up to about 90 seconds). Accepted batches are acknowledged;
-only verified own-mailbox events trigger an account-scoped Gmail check and only
-a successful sync advances the history cursor.
+For direct BYOK pull, the listener keeps one request open at a time (Google may
+hold an idle long-poll for up to about 90 seconds). Accepted batches are
+acknowledged; only verified own-mailbox events trigger an account-scoped Gmail
+check and only a successful sync advances the history cursor.
 
-Listener request failures and isolation errors return the account to ordinary
-interval polling and trigger an immediate fallback check; loss of the Pub/Sub
-grant also restores ordinary interval polling. Offline state and suspend pause
-the listener and checks, then start an immediate check on reconnection or
-resume. When a listener becomes healthy again, the account returns to
-fallback-only mode. Other accounts are scheduled independently, so a failure
-for one mailbox does not pause another mailbox's polling.
+Listener request failures (reported with clear suffixes such as `(IAM 403)`,
+`(missing 404)`, or `(auth 401)`), isolation errors, and loss of the Pub/Sub
+grant return the account to ordinary interval polling and trigger an immediate
+fallback check. Scheduled polling and Pub/Sub push can also be paused
+independently via **System** (`Pause polling` / `Pause Pub/Sub`) or the CLI
+(`khat service pause|resume` and `khat pubsub pause|resume`) so pausing either
+keeps the other active. Offline state and suspend pause listeners and checks,
+then start an immediate check on reconnection or resume. Backoff is tracked
+per account so one failing mailbox never suppresses another mailbox's push
+hints or polling schedule.
 
 Each subscribed account requires its own topic and dedicated subscription. The
 listener rejects a batch without acknowledging it if any entry is malformed or
@@ -320,11 +338,10 @@ rate-limit/quota reasons when Gmail supplies them.
 
 ### Rate limits, quota errors, or repeated server failures
 
-The scheduler backs off automatically and caps retries at 30 minutes. Check the
-Cloud console quota usage and Gmail API status. A shorter polling interval
-increases requests; the minimum is 5 minutes, but the default 180 minutes is
-appropriate for a notifier. Do not repeatedly use `--check-now` during an
-outage.
+The scheduler backs off automatically per account and caps retries at 30
+minutes. Check the Cloud console quota usage and Gmail API status. A shorter
+polling interval increases requests; the minimum is 5 minutes, and the default
+is 10 minutes. Do not repeatedly use `--check-now` during an outage.
 
 ### Pub/Sub shows "Isolation error, polling active"
 

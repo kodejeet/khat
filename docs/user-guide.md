@@ -76,6 +76,9 @@ khat notify interval 30
 khat status --json
 khat service pause
 khat service resume
+khat pubsub status
+khat pubsub pause
+khat pubsub resume
 khat service background on
 khat service autostart status
 ```

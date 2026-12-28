@@ -46,27 +46,36 @@ Two frontends are independently optional at build/install time:
   GUI edits never overwrite each other. OAuth tokens and message contents stay
   out of the IPC protocol.
 
-For each account that opts into inbox events and grants Pub/Sub access,
-`AppController` creates one `GmailPush` listener bound to that account's own
-topic and dedicated pull subscription (defaulting to `<topic-name>-sub`).
-It reuses the Qt network manager. A single outstanding HTTPS request registers
-or renews the watch, waits for a bounded batch of events, or acknowledges a
-batch. The listener caps response size and backs off independently of the
-regular Gmail timer. A pulled batch is accepted only when every entry is
-well-formed and carries the account's case-folded address and a positive
-history ID; only accepted batches are acknowledged and may request a scoped
-history sync. Foreign or malformed batches are left unacknowledged, mark the
-listener unhealthy, and fall back to polling. Accepted events request the same
-account-scoped history sync as **Check now**, including the existing account
-filters, deduplication and one queued follow-up.
+For each enabled account with Pub/Sub enabled, `AppController` instantiates a
+`PushListener` implementation selected by `pubsub.mode` (`auto|relay|byok|off`):
+
+- **`RelayPush` (Mode A)**: streams wake hints over HTTPS SSE from the
+  configured push relay (`relay/server.mjs`), authenticating with an OIDC ID
+  token (`openid email`) only — Gmail access/refresh tokens are never sent to
+  the relay. Renews Gmail `users.watch` daily.
+- **`GmailPush` (Mode B)**: binds directly to that account's own Google Cloud
+  Pub/Sub topic and dedicated pull subscription (auto-derived as `khat-<id12>`
+  and `<topic>-sub` when a default `project_id` is configured, or set
+  explicitly per account). It reuses the Qt network manager with a single
+  outstanding HTTPS request for watch registration/renewal, bounded long-poll
+  pull, or acknowledgement. A pulled batch is accepted only when every entry
+  is well-formed and carries the account's case-folded address and a positive
+  history ID; foreign or malformed batches are left unacknowledged, mark the
+  listener unhealthy, and fall back to polling. Failure status text includes
+  diagnostic hints such as `(IAM 403)`, `(missing 404)`, or `(auth 401)`.
+
+Accepted events request the same account-scoped history sync as **Check now**,
+including the existing account filters, deduplication and one queued follow-up.
 
 When a listener is healthy (**Listening**), `SyncScheduler` pauses normal
 interval polling for that account and keeps only a 24-hour safety sync while
 watch renewal continues. Listener failure, isolation errors, or loss of the
 Pub/Sub grant restore ordinary interval polling and schedule an immediate
 scoped fallback check; offline state and suspend drop push health, followed by
-an immediate check on reconnection or resume. Once a listener becomes healthy
-again, its account returns to fallback-only polling.
+an immediate check on reconnection or resume. Scheduled polling and Pub/Sub
+push have orthogonal persisted pause toggles (`polling_enabled` and
+`pubsub.enabled`), and `NotificationDispatcher` is paused only when both are
+paused.
 
 Only `khat-settings` links Qt GUI and Widgets. Closing the window ends the GUI
 process and releases its memory while `khatd` keeps polling when
@@ -85,9 +94,12 @@ khat** or `khat --exit` to stop the daemon immediately.
   holds a nonblocking lock on the state directory so different runtime
   directories cannot create two mail checkers for the same profile.
 - **UI session** (`src/app/UiSession.{h,cpp}`): manages the single attached
-  `khat-settings` socket, launches `khat-settings --socket <path>` on demand,
-  enforces single-window behavior (`already_open: true`), and handles
-  close/reopen races cleanly.
+  `khat-settings` socket using `QPointer<QLocalSocket>` guards across
+  synchronous disconnect paths, launches `khat-settings --socket <path>` on
+  demand, enforces single-window behavior (`already_open: true`), suppresses
+  spurious crash logs during shutdown, and handles close/reopen races cleanly.
+  `khat-settings` uses `HighDpiScaleFactorRoundingPolicy::PassThrough` and a
+  self-pipe `SIGTERM`/`SIGINT` handler for clean exit.
 - **Unix signals** (`src/app/UnixSignalHandler.{h,cpp}`): SIGTERM/SIGINT/SIGHUP
   are converted into a normal Qt quit so state is flushed by the regular
   shutdown path.
@@ -132,12 +144,13 @@ khat** or `khat --exit` to stop the daemon immediately.
 ## Configuration files
 
 - `~/.config/khat/config.json`: accounts
-  (`{id, email, display_name, enabled, pubsub_topic?, pubsub_subscription?}`)
-  plus `notifications {enabled, include_updates, show_preview,
-  poll_interval_minutes}`. Optional Pub/Sub topics and subscriptions must be
-  valid, same-project resources unique per account (case-folded). Written
-  atomically by `ConfigStore` on every settings change ("Changes are saved
-  automatically").
+  (`{id, email, display_name, enabled, pubsub_topic?, pubsub_subscription?}`),
+  `notifications {enabled, include_updates, show_preview, polling_enabled,
+  poll_interval_minutes}` (default interval `10` min), and
+  `pubsub {enabled, mode, relay_url, project_id}` (`mode`: `auto|relay|byok|off`).
+  Explicit Pub/Sub topics and subscriptions must be valid, same-project
+  resources unique per account (case-folded). Written atomically by
+  `ConfigStore` on every settings change ("Changes are saved automatically").
 - `~/.config/khat/oauth-client.json` *(optional)*: a local override for the
   Google OAuth *Desktop* client (fields of a downloaded `client_secret.json`
   are accepted directly). Mode `0600`, never committed;
@@ -194,10 +207,11 @@ Two cooperating classes, plus `BackoffPolicy`.
 - Each account with a healthy Pub/Sub listener uses the 24-hour safety cadence
   instead of the configured interval. Losing listener health sets the account
   due immediately for a fallback check and restores normal polling.
-- A failed result schedules that account with bounded exponential backoff
-  (60 s base doubling, 30-minute cap, `Retry-After` respected but capped);
-  successful accounts keep their normal or safety cadence, and a later success
-  resets backoff.
+- A failed result schedules that account using its own `BackoffPolicy` entry
+  in `m_accountBackoff` (60 s base doubling, 30-minute cap, `Retry-After`
+  respected but capped). Healthy accounts keep their normal or safety cadence
+  and still process push hints independently; a later success resets only that
+  account's backoff.
 - While offline (per `ConnectivityMonitor` or manual simulation), checks are
   *deferred* — no requests happen; reconnecting triggers an immediate check.
 - Suspend/resume: checks are paused before suspend and resumed immediately on
@@ -237,9 +251,11 @@ network reply and discards its temporary candidate IDs.
 - `GmailClient` builds one request at a time against `gmail.googleapis.com`
   (replaceable base URL for tests) with a Bearer token and strict field
   masks, keeping responses small.
-- `GmailPush` owns per-account watch registration/renewal, bounded long-poll
-  pulls, acknowledgement, strict batch isolation, backoff, and health status
-  transitions for the optional Pub/Sub path.
+- `PushListener` is the abstract push transport interface implemented by
+  `RelayPush` (Mode A SSE relay using OIDC ID tokens) and `GmailPush` (Mode B
+  per-account watch registration/renewal, bounded long-poll pulls,
+  acknowledgement, strict batch isolation, backoff, and health status
+  transitions).
 - `GmailQuery` composes the search query; int64 fields (internalDate,
   historyId) accept both JSON string and number forms.
 - `errorFromReply` maps HTTP outcomes into `GmailErrorKind` (unauthorized,
@@ -256,10 +272,12 @@ network reply and discards its temporary candidate IDs.
 3. `buildNotificationContent` composes the display text:
    - **title**: sender display name (falls back to the bare address, then
      "New Gmail message"), truncated with an ellipsis;
-   - **body lines**: subject (≤120 chars), preview (≤160 chars, cut at the
+   - **body lines**: subject (≤120 chars), preview (≤160 chars, Gmail snippet
+     HTML-entity-decoded in a single pass before measuring and cutting at the
      last sentence boundary inside the limit with `…` only when text was
-     cut), optional account line; everything is single-lined, Pango-escaped,
-     and the click URL is `mail.google.com/mail/?authuser=<account>#inbox/<id>`.
+     cut), optional account line; everything is single-lined, Pango-escaped
+     once so entities like `&gt;` are never double-escaped, and the click URL is
+     `mail.google.com/mail/?authuser=<account>#inbox/<id>`.
 4. `NotificationService` hands it to the `NotificationBackend`; the production
    backend talks to `org.freedesktop.Notifications` (hints: default timeout,
    "Open in Gmail" action, normal urgency — deliberately not critical, so DND

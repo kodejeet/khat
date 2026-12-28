@@ -67,7 +67,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-The default check interval is 180 minutes, and the test suite never contacts
+The default check interval is 10 minutes, and the test suite never contacts
 Google. The Gmail tests use a loopback fake server. Notification tests use a
 private or fake D-Bus service, and the full suite is run locally with
 `ctest --test-dir build`.
@@ -298,7 +298,7 @@ All paths are per-user:
 | systemd user unit | `~/.local/share/systemd/user/khat.service` |
 
 Settings are saved atomically. The polling interval accepts 5–1440 minutes and
-defaults to 180. Updates can be included or excluded, previews can be disabled,
+defaults to 10. Updates can be included or excluded, previews can be disabled,
 and notifications can be turned off without deleting synchronization state.
 Only message IDs and notification bookkeeping are persisted; bodies and
 attachments are never stored.
