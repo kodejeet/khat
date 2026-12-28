@@ -16,19 +16,19 @@ Both frontends use the same accounts and preferences. If your terminal cannot fi
 
 ![Accounts with three example inboxes and one disabled account](../site/assets/screenshots/khat-settings-accounts.png)
 
-1. Choose **Add Account…** and sign in with Google. Review the requested Gmail access. If the browser does not open, use **Copy URL** and open the link on this computer. Keep that link private.
+1. Choose **Add Account** and sign in with Google. Review the requested Gmail access. If the browser does not open, use **Copy URL** and open the link on this computer. Keep that link private.
 2. Wait for the first successful sync. It records existing messages silently. Send a new message from a different account to test delivery.
 3. Select the receiving account and press **Check**. Use **Status → Check now** to check all enabled accounts. Click the desktop alert to open the message in Gmail.
 
-**Disable** pauses one inbox and keeps its settings. **Enable** brings it back. **Reauthorize…** refreshes Google access. **Remove…** disconnects the selected account, clears its local history and requests revocation. If revocation fails, review [Google permissions](https://myaccount.google.com/permissions). Removing an account leaves the messages in Gmail.
+**Disable** pauses one inbox and keeps its settings. **Enable** brings it back. **Reauthorize** refreshes Google access. **Remove** disconnects the selected account, clears its local history and requests revocation. If revocation fails, review [Google permissions](https://myaccount.google.com/permissions). Removing an account leaves the messages in Gmail.
 
 ## Edit an account
 
 ![Edit account dialog with a display name and example Pub/Sub paths](../site/assets/screenshots/khat-settings-edit.png)
 
-Choose **Edit…** to give the selected inbox a display name. Leave the two Pub/Sub fields empty for ordinary scheduled checks.
+Choose **Edit** to give the selected inbox a display name. Default push is enabled automatically when a production relay or default BYOK project is configured, falling back to polling if unavailable.
 
-For inbox events, first follow the [Google Cloud setup](google-oauth-setup.md#optional-inbox-events). Enter the full paths for a dedicated topic and pull subscription in the same project. A blank subscription defaults to the topic name plus `-sub`. Choose **Save**, then **Reauthorize…** and check **Status → Pub/Sub** for **Listening**. Use **Clear Pub/Sub → Save** to return to scheduled checks.
+For explicit per-account BYOK overrides, expand **Advanced / Custom BYOK Pub/Sub** after following the [Google Cloud setup](google-oauth-setup.md#optional-inbox-events). Enter the full paths for a dedicated topic and pull subscription in the same project (a blank subscription defaults to `<topic>-sub`), choose **Save**, then **Reauthorize** and check **Status → Pub/Sub** for **Listening**. Use **Clear Pub/Sub → Save** to return to defaults.
 
 ## Notifications
 
@@ -37,9 +37,9 @@ For inbox events, first follow the [Google Cloud setup](google-oauth-setup.md#op
 - Choose **Send test** to check desktop delivery without waiting for mail. This test works independently of Gmail sync.
 - Turn off **Message preview** to hide the snippet. The sender and subject can still appear.
 - Turn off **Updates category** to skip Gmail’s Updates tab. Promotions, Social, Forums, Spam and Trash are always excluded.
-- Set **Check interval** between 5 and 1,440 minutes. The default is 180 minutes. A healthy Pub/Sub listener uses inbox events with a daily safety check. Polling resumes if the listener fails.
+- Set **Check interval** between 5 and 1,440 minutes. The default is 10 minutes. A healthy Pub/Sub listener uses inbox events with a daily safety check. Polling resumes automatically if the listener fails.
 
-Changes save automatically. To stop checking mail entirely for a while, use **System → Pause monitoring**.
+Changes save automatically. To pause periodic polling or Pub/Sub independently, use **System → Pause polling** and **System → Pause Pub/Sub**.
 
 ## Status
 
@@ -57,7 +57,8 @@ If the test alert works but mail alerts do not, check that the account is enable
 | --- | --- |
 | Keep receiving alerts after closing Settings | Turn on **Run in background**. With it off, closing Settings also stops the checker. |
 | Start the checker on desktop login | Enable **Start at login**. It needs the systemd user service and works independently of the background switch. |
-| Stop checks temporarily | Choose **Pause monitoring**, then **Resume monitoring** when ready. |
+| Pause scheduled polling (keep Pub/Sub active) | Choose **Pause polling**, then **Resume polling** when ready. |
+| Pause Pub/Sub push (keep polling active) | Choose **Pause Pub/Sub**, then **Resume Pub/Sub** when ready. |
 | Stop khat now | Choose **Quit khat**. This leaves the next login preference unchanged. |
 
 **Ctrl+Tab** and **Ctrl+Shift+Tab** move between sections. **Ctrl+W** and **Ctrl+Q** close the window. The System page also shows the OAuth client, installed profile and version. **Copy** copies the journal command. Run it in a terminal, then press **Ctrl+C** to stop following the logs. Redact addresses, sign-in links and message details before sharing any output.

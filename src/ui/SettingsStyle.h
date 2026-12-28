@@ -46,11 +46,16 @@ QRectF snapRect(const QRectF &rect, qreal dpr);
 // falls back cleanly to true circular arcs for pills and circles).
 QPainterPath continuousRoundedRect(const QRectF &rect, qreal radius);
 
-// Shared device-pixel-aligned surface painter: soft feathered shadow, barely
-// perceptible vertical gradient, 1-device-pixel subtracted inner highlight and
-// bottom shade, and a single crisp 1-device-pixel outer rim (zero double rings
-// or fractional-DPI corner banding).
+// Shared device-pixel-aligned surface painter backed by a cached linear-light
+// analytic SDF rounded-superellipse rasterizer with 4x4 RGSS boundary sampling:
+// smooth Gaussian-like shadow, vertical gradient, exact 1-device-pixel inner
+// highlight and bottom shade, and a single crisp non-conflated outer rim.
 void paintSurface(QPainter &painter, const QRectF &bounds, qreal radius, const SurfaceSpec &spec);
+
+// Single-pass linear-light analytic circle SDF painter (avatars, status dots).
+void paintCircleSdf(QPainter &painter, const QRectF &bounds, const QColor &top,
+                    const QColor &bottom, const QColor &border = QColor(),
+                    int topHighlightAlpha = 0, int shadowAlpha = 0);
 
 // Shared window-frame painter (used by both the main window and modal dialogs).
 void paintWindowShell(QPainter &painter, const QRectF &rect, qreal radius,

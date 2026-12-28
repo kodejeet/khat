@@ -52,6 +52,8 @@ QIcon applicationIcon()
 
 int main(int argc, char **argv)
 {
+    QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
+        Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("khat-settings"));
@@ -182,6 +184,10 @@ int main(int argc, char **argv)
                                  req.cmd = QStringLiteral("service.pause");
                              } else if (action == QStringLiteral("resume")) {
                                  req.cmd = QStringLiteral("service.resume");
+                             } else if (action == QStringLiteral("pubsub_pause")) {
+                                 req.cmd = QStringLiteral("pubsub.pause");
+                             } else if (action == QStringLiteral("pubsub_resume")) {
+                                 req.cmd = QStringLiteral("pubsub.resume");
                              } else if (action == QStringLiteral("autostart")) {
                                  req.cmd = QStringLiteral("service.autostart");
                                  req.args = {{QStringLiteral("action"), command.value(QStringLiteral("value"))}};

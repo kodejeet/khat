@@ -36,27 +36,8 @@ void drawAvatar(QPainter &p, const QRectF &rawRect, const QString &name)
     const QColor base(fills[slot]);
 
     p.save();
-    p.setRenderHint(QPainter::Antialiasing, true);
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor(0, 0, 0, 56));
-    p.drawEllipse(rect.translated(0.0, px * 0.9));
-
-    QPainterPath circle;
-    circle.addEllipse(rect);
-    QLinearGradient fill(rect.topLeft(), rect.bottomLeft());
-    fill.setColorAt(0.0, base.lighter(112));
-    fill.setColorAt(1.0, base.darker(108));
-    p.fillPath(circle, fill);
-
-    // Subtracted 1-device-pixel top sheen inside avatar rim (no double stroke).
-    p.save();
-    p.setClipPath(circle, Qt::IntersectClip);
-    p.fillPath(circle.subtracted(circle.translated(0.0, px)), QColor(255, 251, 244, 34));
-    p.restore();
-
-    p.setBrush(Qt::NoBrush);
-    p.setPen(QPen(QColor(0, 0, 0, 96), px));
-    p.drawEllipse(rect.adjusted(px * 0.5, px * 0.5, -px * 0.5, -px * 0.5));
+    paintCircleSdf(p, rect, base.lighter(112), base.darker(108),
+                   QColor(0, 0, 0, 96), 34, 56);
 
     QFont font = p.font();
     font.setWeight(QFont::DemiBold);
@@ -165,11 +146,9 @@ void AccountDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
         const qreal dotX = snapPx(first.right() - painter->fontMetrics().horizontalAdvance(primary) - 10.0, dpr);
         const qreal dotY = snapPx(first.center().y() + 0.4, dpr);
         const QRectF dotRect(dotX - 3.0, dotY - 3.0, 6.0, 6.0);
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(QColor(0, 0, 0, 64));
-        painter->drawEllipse(dotRect.translated(0.0, px * 0.7));
-        painter->setBrush(isDisabled ? QColor(subtle) : semanticColor);
-        painter->drawEllipse(dotRect);
+        const QColor dotCol = isDisabled ? QColor(subtle) : semanticColor;
+        paintCircleSdf(*painter, dotRect, dotCol.lighter(108), dotCol.darker(106),
+                       QColor(0, 0, 0, 0), 36, 56);
     }
     painter->setPen(labelColor);
     painter->drawText(first, align, primary);
