@@ -23,6 +23,7 @@ private slots:
     void pushHealthyUsesSafetyCadenceAndFallbackResumes();
     void healthyAndFallbackAccountsScheduleIndependently();
     void accountScopedCheckPollsOnlyTarget();
+    void perAccountBackoffIsolation();
 };
 
 static void seedBaseline(StateDatabase &db, const QString &id, const QString &email)
@@ -51,7 +52,7 @@ void TestScheduler::intervalValidation()
     SyncService sync(&db, &network);
     SyncScheduler scheduler(&sync);
 
-    QCOMPARE(scheduler.intervalMinutes(), 180);
+    QCOMPARE(scheduler.intervalMinutes(), 10);
     QVERIFY(!scheduler.setIntervalMinutes(4));
     QVERIFY(scheduler.setIntervalMinutes(5));
     QCOMPARE(scheduler.intervalMinutes(), 5);
@@ -81,7 +82,7 @@ void TestScheduler::successSchedulesIntervalAndManualRefresh()
     scheduler.setAccounts(
         {requestFor(QStringLiteral("acct"), QStringLiteral("user@example.com"),
                     QStringLiteral("token"))});
-    QVERIFY(scheduler.setIntervalMinutes(180));
+    QVERIFY(scheduler.setIntervalMinutes(10));
 
     QSignalSpy started(&scheduler, &SyncScheduler::checkStarted);
     QSignalSpy finished(&scheduler, &SyncScheduler::checkFinished);
@@ -101,7 +102,7 @@ void TestScheduler::successSchedulesIntervalAndManualRefresh()
     QCOMPARE(scheduler.backoffFailureCount(), 0);
     const qint64 now = QDateTime::currentSecsSinceEpoch();
     const qint64 scheduled = scheduler.nextCheckEpoch();
-    QVERIFY(qAbs(scheduled - (now + 180 * 60)) <= 5);
+    QVERIFY(qAbs(scheduled - (now + 10 * 60)) <= 5);
     QVERIFY(!scheduler.isCheckRunning());
 
     // A token rotation updates request credentials without moving the timer.
@@ -167,7 +168,7 @@ void TestScheduler::failureUsesBackoffAndSuccessResets()
     QCOMPARE(scheduler.backoffFailureCount(), 0);
     QVERIFY(scheduler.lastError().isEmpty());
     const qint64 nowAfterSuccess = QDateTime::currentSecsSinceEpoch();
-    QVERIFY(qAbs(scheduler.nextCheckEpoch() - (nowAfterSuccess + 180 * 60)) <= 5);
+    QVERIFY(qAbs(scheduler.nextCheckEpoch() - (nowAfterSuccess + 10 * 60)) <= 5);
 
     scheduler.stop();
 }
@@ -446,6 +447,48 @@ void TestScheduler::accountScopedCheckPollsOnlyTarget()
     QCOMPARE(scheduler.lastResults().first().accountId, QStringLiteral("one"));
     QCOMPARE(oneChecks, 2);
     QCOMPARE(twoChecks, 1);
+    scheduler.stop();
+}
+
+void TestScheduler::perAccountBackoffIsolation()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    StateDatabase db(dir.filePath(QStringLiteral("state.db")));
+    QString error;
+    QVERIFY2(db.open(&error), qPrintable(error));
+    seedBaseline(db, QStringLiteral("one"), QStringLiteral("one@example.com"));
+    seedBaseline(db, QStringLiteral("two"), QStringLiteral("two@example.com"));
+
+    FakeGmailServer server;
+    QVERIFY(server.start());
+    server.handler = [](const QUrl &, const QByteArray &authorization) {
+        if (authorization == "Bearer token-one") {
+            return FakeGmailServer::Response{500, QByteArrayLiteral("{}")};
+        }
+        return FakeGmailServer::Response{200, QByteArrayLiteral("{\"historyId\":\"1001\"}")};
+    };
+
+    FixtureNetwork network(server);
+    SyncService sync(&db, &network);
+    sync.setApiBaseUrl(server.apiBaseUrl());
+    SyncScheduler scheduler(&sync);
+    scheduler.setAccounts({
+        requestFor(QStringLiteral("one"), QStringLiteral("one@example.com"),
+                   QStringLiteral("token-one")),
+        requestFor(QStringLiteral("two"), QStringLiteral("two@example.com"),
+                   QStringLiteral("token-two")),
+    });
+
+    QSignalSpy finished(&scheduler, &SyncScheduler::checkFinished);
+    QVERIFY(scheduler.start());
+    QVERIFY(finished.wait(5000));
+    QCOMPARE(scheduler.accountBackoffFailureCount(QStringLiteral("one")), 1);
+    QCOMPARE(scheduler.accountBackoffFailureCount(QStringLiteral("two")), 0);
+    QCOMPARE(scheduler.backoffFailureCount(), 1);
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    QVERIFY(qAbs(scheduler.accountNextCheckEpoch(QStringLiteral("one")) - (now + 60)) <= 5);
+    QVERIFY(qAbs(scheduler.accountNextCheckEpoch(QStringLiteral("two")) - (now + 10 * 60)) <= 5);
     scheduler.stop();
 }
 

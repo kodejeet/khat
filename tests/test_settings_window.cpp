@@ -278,7 +278,7 @@ void TestSettingsWindow::notificationsPersist()
     QVERIFY(checkNow);
 
     QCOMPARE(enabled->isChecked(), true);
-    QCOMPARE(interval->value(), 180);
+    QCOMPARE(interval->value(), 10);
     QCOMPARE(interval->minimum(), 5);
     QCOMPARE(interval->maximum(), 1440);
     QCOMPARE(updates->isChecked(), true);

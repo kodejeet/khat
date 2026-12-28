@@ -896,8 +896,8 @@ void AppController::updatePush()
             connect(listener, &GmailPush::mailboxChanged, this,
                     [this, id = account.id](qint64 hint) {
                 // Pub/Sub can deliver duplicates and out-of-order messages. Do not
-                // bypass an existing Gmail rate limit or trust a hint as a cursor.
-                if (m_scheduler.backoffFailureCount() || !m_scheduler.isRunning())
+                // bypass this account's Gmail rate limit or trust a hint as a cursor.
+                if (m_scheduler.accountBackoffFailureCount(id) || !m_scheduler.isRunning())
                     return;
                 AccountState state;
                 if (m_state.accountState(id, &state) && state.historyId >= hint)
