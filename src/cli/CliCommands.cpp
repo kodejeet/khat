@@ -357,9 +357,17 @@ int applyConfigPatch(const AppPaths &paths, const QString &socketPath,
     QJsonObject merged = appConfigToJson(store.config());
     static const QSet<QString> allowedNotifyKeys{
         QStringLiteral("enabled"),
+        QStringLiteral("polling_enabled"),
         QStringLiteral("show_preview"),
         QStringLiteral("include_updates"),
         QStringLiteral("poll_interval_minutes"),
+    };
+    static const QSet<QString> allowedPubSubKeys{
+        QStringLiteral("enabled"),
+        QStringLiteral("mode"),
+        QStringLiteral("relay_url"),
+        QStringLiteral("project_id"),
+        QStringLiteral("topic_prefix"),
     };
     for (auto it = patch.constBegin(); it != patch.constEnd(); ++it) {
         if (it.key() == QStringLiteral("run_in_background")) {
@@ -392,6 +400,29 @@ int applyConfigPatch(const AppPaths &paths, const QString &socketPath,
                 n.insert(nit.key(), nit.value());
             }
             merged.insert(QStringLiteral("notifications"), n);
+        } else if (it.key() == QStringLiteral("pubsub")) {
+            if (!it.value().isObject()) {
+                CliOutput::printError(QStringLiteral("pubsub must be an object."),
+                                      json, Ipc::ExitCode::ConfigError);
+                return rc(Ipc::ExitCode::ConfigError);
+            }
+            const QJsonObject pp = it.value().toObject();
+            if (pp.isEmpty()) {
+                CliOutput::printError(QStringLiteral("Pub/Sub patch is empty."),
+                                      json, Ipc::ExitCode::ConfigError);
+                return rc(Ipc::ExitCode::ConfigError);
+            }
+            QJsonObject p = merged.value(QStringLiteral("pubsub")).toObject();
+            for (auto pit = pp.constBegin(); pit != pp.constEnd(); ++pit) {
+                if (!allowedPubSubKeys.contains(pit.key())) {
+                    CliOutput::printError(
+                        QStringLiteral("Unknown pubsub setting: %1.").arg(pit.key()),
+                        json, Ipc::ExitCode::ConfigError);
+                    return rc(Ipc::ExitCode::ConfigError);
+                }
+                p.insert(pit.key(), pit.value().isNull() ? QJsonValue(QString()) : pit.value());
+            }
+            merged.insert(QStringLiteral("pubsub"), p);
         } else {
             CliOutput::printError(
                 QStringLiteral("Unknown configuration setting: %1.").arg(it.key()),
@@ -1800,6 +1831,116 @@ int runSubcommand(const QStringList &rawArgs, const AppPaths &paths)
     }
     if (cmd == QStringLiteral("service")) {
         return runServiceCommand(args, paths, socketPath, json);
+    }
+    if (cmd == QStringLiteral("pubsub")) {
+        const QString sub = args.isEmpty() ? QStringLiteral("status") : args.takeFirst();
+        if (sub == QStringLiteral("pause") || sub == QStringLiteral("resume")) {
+            if (!Ipc::IpcClient::isDaemonReachable(socketPath, 250)) {
+                return applyConfigPatch(
+                    paths, socketPath,
+                    {{QStringLiteral("pubsub"),
+                      QJsonObject{{QStringLiteral("enabled"), sub == QStringLiteral("resume")}}}},
+                    json,
+                    sub == QStringLiteral("pause") ? QStringLiteral("Pub/Sub paused.")
+                                                   : QStringLiteral("Pub/Sub resumed."));
+            }
+            Ipc::IpcClient client(socketPath);
+            Ipc::IpcMessage reply;
+            QString err;
+            const QString ipcCmd = sub == QStringLiteral("pause")
+                ? QStringLiteral("pubsub.pause")
+                : QStringLiteral("pubsub.resume");
+            if (!client.sendRequest({Ipc::kProtocolVersion, 1, ipcCmd, {}}, &reply, &err)) {
+                CliOutput::printError(err, json, Ipc::ExitCode::Unavailable);
+                return rc(Ipc::ExitCode::Unavailable);
+            }
+            if (!reply.ok) {
+                CliOutput::printError(reply.error, json, static_cast<Ipc::ExitCode>(reply.code));
+                return reply.code ? reply.code : rc(Ipc::ExitCode::Error);
+            }
+            CliOutput::printMessage(reply.message, json);
+            return 0;
+        }
+        if (sub == QStringLiteral("mode")) {
+            if (args.size() != 1) {
+                CliOutput::printError(QStringLiteral("Usage: khat pubsub mode auto|relay|byok|off"),
+                                      json, Ipc::ExitCode::Usage);
+                return rc(Ipc::ExitCode::Usage);
+            }
+            PubSubMode mode;
+            if (!pubSubModeFromString(args.first(), &mode)) {
+                CliOutput::printError(QStringLiteral("Mode must be auto, relay, byok, or off."),
+                                      json, Ipc::ExitCode::Usage);
+                return rc(Ipc::ExitCode::Usage);
+            }
+            return applyConfigPatch(
+                paths, socketPath,
+                {{QStringLiteral("pubsub"),
+                  QJsonObject{{QStringLiteral("mode"), pubSubModeToString(mode)}}}},
+                json, QStringLiteral("Pub/Sub mode set to %1.").arg(pubSubModeToString(mode)));
+        }
+        if (sub == QStringLiteral("project")) {
+            if (args.size() != 1) {
+                CliOutput::printError(QStringLiteral("Usage: khat pubsub project <gcp-project-id|clear>"),
+                                      json, Ipc::ExitCode::Usage);
+                return rc(Ipc::ExitCode::Usage);
+            }
+            const QString val = (args.first() == QLatin1String("clear")) ? QString() : args.first().trimmed();
+            return applyConfigPatch(
+                paths, socketPath,
+                {{QStringLiteral("pubsub"), QJsonObject{{QStringLiteral("project_id"), val}}}},
+                json, val.isEmpty() ? QStringLiteral("Default Pub/Sub project cleared.")
+                                    : QStringLiteral("Default Pub/Sub project set to %1.").arg(val));
+        }
+        if (sub == QStringLiteral("relay")) {
+            if (args.size() != 1) {
+                CliOutput::printError(QStringLiteral("Usage: khat pubsub relay <https-url|clear>"),
+                                      json, Ipc::ExitCode::Usage);
+                return rc(Ipc::ExitCode::Usage);
+            }
+            const QString val = (args.first() == QLatin1String("clear")) ? QString() : args.first().trimmed();
+            return applyConfigPatch(
+                paths, socketPath,
+                {{QStringLiteral("pubsub"), QJsonObject{{QStringLiteral("relay_url"), val}}}},
+                json, val.isEmpty() ? QStringLiteral("Pub/Sub relay URL cleared.")
+                                    : QStringLiteral("Pub/Sub relay URL set to %1.").arg(val));
+        }
+        if (sub == QStringLiteral("status")) {
+            QJsonObject status;
+            bool running = false;
+            const int code = fetchStatus(paths, socketPath, json, &status, &running);
+            if (code != 0) {
+                return code;
+            }
+            if (json) {
+                status.insert(QStringLiteral("daemonRunning"), running);
+                CliOutput::printJson(status);
+            } else {
+                const QJsonObject cfg = status.value(QStringLiteral("config")).toObject();
+                const QJsonObject ps = cfg.value(QStringLiteral("pubsub")).toObject();
+                const bool enabled = ps.value(QStringLiteral("enabled")).toBool(true);
+                const QString mode = ps.value(QStringLiteral("mode")).toString(QStringLiteral("auto"));
+                const QString proj = status.value(QStringLiteral("defaultPubSubProject"))
+                                         .toString(ps.value(QStringLiteral("project_id")).toString());
+                const bool relayCfg = status.value(QStringLiteral("defaultRelayConfigured")).toBool()
+                    || !ps.value(QStringLiteral("relay_url")).toString().isEmpty();
+                QTextStream out(stdout);
+                out << "Pub/Sub: " << (enabled ? "enabled" : "paused")
+                    << " (mode: " << mode << ")\n";
+                out << "Relay: " << (relayCfg ? "configured" : "not configured") << '\n';
+                out << "Default project: " << (proj.isEmpty() ? QStringLiteral("none") : proj) << '\n';
+                if (running) {
+                    const QString push = status.value(QStringLiteral("push")).toString();
+                    if (!push.isEmpty()) {
+                        out << "Status: " << push << '\n';
+                    }
+                }
+            }
+            return 0;
+        }
+        CliOutput::printError(QStringLiteral("Usage: khat pubsub status|pause|resume|mode|project|relay"),
+                              json, Ipc::ExitCode::Usage);
+        return rc(Ipc::ExitCode::Usage);
     }
     if (cmd == QStringLiteral("settings")) {
         const QString sub = args.isEmpty() ? QStringLiteral("open") : args.first();

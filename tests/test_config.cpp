@@ -32,6 +32,8 @@ private slots:
     void oauthAcceptsDownloadedClientFormat();
     void oauthDownloadedFormatRejectsTokens();
     void appPathsAreNamespaced();
+    void pubsubDefaultsAndDerivation();
+    void oauthAllowsOpenIdEmailButRejectsBroadGmail();
 };
 
 static AccountConfig account(const QString &id, const QString &email)
@@ -282,6 +284,69 @@ void TestConfig::appPathsAreNamespaced()
     QCOMPARE(paths.oauthClientFile, QStringLiteral("/tmp/example-config/oauth-client.json"));
     QVERIFY(paths.stateFile.endsWith(QStringLiteral("/khat/state.db")));
     QVERIFY(paths.runtimeDir.endsWith(QStringLiteral("/khat")));
+}
+
+void TestConfig::pubsubDefaultsAndDerivation()
+{
+    AppConfig config = defaultAppConfig();
+    QVERIFY(config.pubsub.enabled);
+    QVERIFY(config.notifications.pollingEnabled);
+    QCOMPARE(config.pubsub.mode, PubSubMode::Auto);
+    config.pubsub.projectId = QStringLiteral("my-khat-prod");
+    config.pubsub.relayUrl = QStringLiteral("https://push.example.com");
+    config.pubsub.topicPrefix = QStringLiteral("mail-");
+    AccountConfig acc;
+    acc.id = QStringLiteral("9a9d3061d7ef725e0914d3db4508aca3");
+    acc.email = QStringLiteral("person@example.com");
+    config.accounts.append(acc);
+    QVERIFY2(validateAppConfig(config).isEmpty(), qPrintable(validateAppConfig(config).join(' ')));
+
+    const QString derived = defaultPubSubTopicForAccount(
+        config.pubsub.projectId, config.pubsub.topicPrefix, acc.id);
+    QCOMPARE(derived, QStringLiteral("projects/my-khat-prod/topics/mail-9a9d3061d7ef"));
+    QVERIFY(!derived.contains(QStringLiteral("person")));
+    QCOMPARE(resolvedPubSubSubscription(config, acc),
+             QStringLiteral("projects/my-khat-prod/subscriptions/mail-9a9d3061d7ef-sub"));
+    QCOMPARE(resolvedPubSubMode(config, acc), PubSubMode::Relay);
+    config.pubsub.mode = PubSubMode::Byok;
+    QCOMPARE(resolvedPubSubMode(config, acc), PubSubMode::Byok);
+    config.pubsub.enabled = false;
+    QCOMPARE(resolvedPubSubMode(config, acc), PubSubMode::Off);
+    config.pubsub.enabled = true;
+    config.pubsub.mode = PubSubMode::Auto;
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConfigStore store(dir.filePath(QStringLiteral("config.json")));
+    QString err;
+    config.notifications.pollingEnabled = false;
+    QVERIFY2(store.save(config, &err), qPrintable(err));
+    ConfigStore reloaded(dir.filePath(QStringLiteral("config.json")));
+    QVERIFY2(reloaded.load(&err), qPrintable(err));
+    QCOMPARE(reloaded.config().notifications.pollingEnabled, false);
+    QCOMPARE(reloaded.config().pubsub.projectId, QStringLiteral("my-khat-prod"));
+    QCOMPARE(reloaded.config().pubsub.relayUrl, QStringLiteral("https://push.example.com"));
+    QCOMPARE(reloaded.config().pubsub.topicPrefix, QStringLiteral("mail-"));
+
+    config.pubsub.relayUrl = QStringLiteral("http://evil.example.com");
+    QVERIFY(!validateAppConfig(config).isEmpty());
+    config.pubsub.relayUrl = QStringLiteral("http://127.0.0.1:8787");
+    QVERIFY(validateAppConfig(config).isEmpty());
+}
+
+void TestConfig::oauthAllowsOpenIdEmailButRejectsBroadGmail()
+{
+    OAuthClientConfig config = defaultOAuthClientConfig();
+    config.clientId = QStringLiteral("123456-demo.apps.googleusercontent.com");
+    config.clientSecret = QStringLiteral("local-installed-app-secret");
+    config.scope = QStringLiteral("https://www.googleapis.com/auth/gmail.readonly openid email");
+    config.projectId = QStringLiteral("demo-project");
+    config.pubsubRelayUrl = QStringLiteral("https://push.example.com");
+    QVERIFY2(validateOAuthClientConfig(config).isEmpty(),
+             qPrintable(validateOAuthClientConfig(config).join(' ')));
+
+    config.scope = QStringLiteral("https://www.googleapis.com/auth/gmail.modify openid email");
+    QVERIFY(!validateOAuthClientConfig(config).isEmpty());
 }
 
 QTEST_GUILESS_MAIN(TestConfig)

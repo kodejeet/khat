@@ -11,6 +11,11 @@ struct OAuthClientConfig
     QUrl tokenUri;
     QUrl revokeUri;
     QString scope;
+    // Optional GCP project ID (also populated from Google's downloaded JSON).
+    QString projectId;
+    // Optional production Mode A push relay URL and default watch topic.
+    QString pubsubRelayUrl;
+    QString pubsubTopic;
 };
 
 OAuthClientConfig defaultOAuthClientConfig();

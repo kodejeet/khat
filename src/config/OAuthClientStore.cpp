@@ -79,6 +79,16 @@ bool oauthClientConfigFromJson(const QJsonObject &object, OAuthClientConfig *con
         parsed.revokeUri = QUrl(revokeUri);
     }
     readString(source, QStringLiteral("scope"), &parsed.scope, &localErrors);
+    if (readString(source, QStringLiteral("project_id"), &parsed.projectId, &localErrors)) {
+        parsed.projectId = parsed.projectId.trimmed();
+    }
+    if (readString(source, QStringLiteral("pubsub_relay_url"), &parsed.pubsubRelayUrl,
+                   &localErrors)) {
+        parsed.pubsubRelayUrl = parsed.pubsubRelayUrl.trimmed();
+    }
+    if (readString(source, QStringLiteral("pubsub_topic"), &parsed.pubsubTopic, &localErrors)) {
+        parsed.pubsubTopic = parsed.pubsubTopic.trimmed();
+    }
 
     localErrors += validateOAuthClientConfig(parsed);
     if (!localErrors.isEmpty()) {
@@ -101,6 +111,15 @@ QJsonObject oauthClientConfigToJson(const OAuthClientConfig &config)
     root.insert(QStringLiteral("token_uri"), config.tokenUri.toString());
     root.insert(QStringLiteral("revoke_uri"), config.revokeUri.toString());
     root.insert(QStringLiteral("scope"), config.scope);
+    if (!config.projectId.isEmpty()) {
+        root.insert(QStringLiteral("project_id"), config.projectId);
+    }
+    if (!config.pubsubRelayUrl.isEmpty()) {
+        root.insert(QStringLiteral("pubsub_relay_url"), config.pubsubRelayUrl);
+    }
+    if (!config.pubsubTopic.isEmpty()) {
+        root.insert(QStringLiteral("pubsub_topic"), config.pubsubTopic);
+    }
     return root;
 }
 

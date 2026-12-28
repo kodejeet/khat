@@ -1,5 +1,8 @@
 #include "config/OAuthClientConfig.h"
 
+#include "config/AppConfig.h"
+
+#include <QSet>
 #include <QStringList>
 
 namespace {
@@ -40,6 +43,15 @@ OAuthClientConfig builtInOAuthClientConfig()
     OAuthClientConfig config = defaultOAuthClientConfig();
     config.clientId = QString::fromLatin1(kBuiltInClientId);
     config.clientSecret = QString::fromLatin1(kBuiltInClientSecret);
+#ifdef KHAT_DEFAULT_PUBSUB_PROJECT_ID
+    config.projectId = QStringLiteral(KHAT_DEFAULT_PUBSUB_PROJECT_ID).trimmed();
+#endif
+#ifdef KHAT_DEFAULT_RELAY_URL
+    config.pubsubRelayUrl = QStringLiteral(KHAT_DEFAULT_RELAY_URL).trimmed();
+#endif
+#ifdef KHAT_DEFAULT_PUBSUB_TOPIC
+    config.pubsubTopic = QStringLiteral(KHAT_DEFAULT_PUBSUB_TOPIC).trimmed();
+#endif
     return config;
 }
 
@@ -79,10 +91,38 @@ QStringList validateOAuthClientConfig(const OAuthClientConfig &config)
         errors << QStringLiteral("revoke_uri must be an HTTPS URL (or loopback HTTP for tests).");
     }
 
-    if (config.scope != QString::fromLatin1(kGmailReadonlyScope)) {
-        errors << QStringLiteral("scope must be exactly %1; broader Gmail scopes are not "
-                                 "permitted.")
+    const QStringList parts = config.scope.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    const QSet<QString> allowed{
+        QString::fromLatin1(kGmailReadonlyScope),
+        QStringLiteral("openid"),
+        QStringLiteral("email"),
+    };
+    bool hasGmailReadonly = false;
+    bool scopeValid = !parts.isEmpty();
+    for (const QString &part : parts) {
+        if (!allowed.contains(part)) {
+            scopeValid = false;
+            break;
+        }
+        if (part == QLatin1String(kGmailReadonlyScope)) {
+            hasGmailReadonly = true;
+        }
+    }
+    if (!scopeValid || !hasGmailReadonly) {
+        errors << QStringLiteral("scope must be exactly %1 (optionally with openid email); "
+                                 "broader Gmail scopes are not permitted.")
                       .arg(QString::fromLatin1(kGmailReadonlyScope));
+    }
+
+    if (!config.projectId.isEmpty() && !isValidPubSubProjectId(config.projectId)) {
+        errors << QStringLiteral("project_id must be a valid Google Cloud project ID.");
+    }
+    if (!config.pubsubRelayUrl.isEmpty() && !isSecureRelayUrl(config.pubsubRelayUrl)) {
+        errors << QStringLiteral(
+            "pubsub_relay_url must be an HTTPS URL (or loopback HTTP for tests).");
+    }
+    if (!config.pubsubTopic.isEmpty() && !isValidPubSubTopic(config.pubsubTopic)) {
+        errors << QStringLiteral("pubsub_topic must be a valid Google Cloud Pub/Sub topic.");
     }
 
     return errors;

@@ -176,6 +176,15 @@ void OAuthManager::setBrowserOpener(std::function<bool(const QUrl &)> opener)
     }
 }
 
+void OAuthManager::setPubSubConfig(bool enabled, PubSubMode mode, const QString &relayUrl,
+                                   const QString &defaultProjectId)
+{
+    m_pubsubEnabled = enabled;
+    m_pubsubMode = mode;
+    m_pubsubRelayUrl = relayUrl.trimmed();
+    m_defaultPubSubProjectId = defaultProjectId.trimmed();
+}
+
 void OAuthManager::setAccounts(const QList<AccountConfig> &accounts)
 {
     QSet<QString> enabledBefore;
@@ -264,6 +273,24 @@ bool OAuthManager::accessToken(const QString &accountId, QString *token) const
     return true;
 }
 
+bool OAuthManager::idToken(const QString &accountId, QString *token) const
+{
+    if (token) {
+        token->clear();
+    }
+    if (m_needsReauthorization.contains(accountId)) {
+        return false;
+    }
+    const auto it = m_tokens.constFind(accountId);
+    if (it == m_tokens.cend() || !it->hasIdToken()) {
+        return false;
+    }
+    if (token) {
+        *token = it->idToken;
+    }
+    return true;
+}
+
 bool OAuthManager::beginAddAccount(bool openBrowser)
 {
     if (m_flow) {
@@ -319,6 +346,7 @@ bool OAuthManager::beginReauthorizeAccount(const QString &accountId, bool openBr
 
 namespace {
 const auto pubsubScope = QStringLiteral("https://www.googleapis.com/auth/pubsub");
+const auto gmailReadonlyScope = QStringLiteral("https://www.googleapis.com/auth/gmail.readonly");
 }
 
 bool OAuthManager::hasPubSubGrant(const QString &accountId) const
@@ -354,6 +382,13 @@ void OAuthManager::startAuthorization(const QString &reauthorizeAccountId, bool 
     auto flow = std::make_unique<AuthorizationFlow>();
     flow->pkce = OAuthPkce::generate();
     flow->accountId = reauthorizeAccountId;
+    const QString effectiveRelay = !m_pubsubRelayUrl.isEmpty()
+        ? m_pubsubRelayUrl
+        : m_clientConfig.pubsubRelayUrl;
+    const QString effectiveProject = !m_defaultPubSubProjectId.isEmpty()
+        ? m_defaultPubSubProjectId
+        : m_clientConfig.projectId;
+    bool hasExplicitTopic = false;
     if (!reauthorizeAccountId.isEmpty()) {
         const AccountConfig *account = findAccountById(reauthorizeAccountId);
         if (!account) {
@@ -362,7 +397,24 @@ void OAuthManager::startAuthorization(const QString &reauthorizeAccountId, bool 
             return;
         }
         flow->expectedEmail = account->email;
-        flow->requestPubSub = !account->pubsubTopic.isEmpty();
+        hasExplicitTopic = !account->pubsubTopic.isEmpty();
+    }
+    if (m_pubsubEnabled && m_pubsubMode != PubSubMode::Off) {
+        if (hasExplicitTopic) {
+            flow->requestPubSub = true;
+            flow->requirePubSub = !reauthorizeAccountId.isEmpty();
+        } else if (m_pubsubMode == PubSubMode::Relay
+                   || (m_pubsubMode == PubSubMode::Auto && !effectiveRelay.isEmpty())) {
+            // Mode A production relay uses non-sensitive openid email for proof
+            // of mailbox ownership — never requesting the sensitive pubsub scope.
+            flow->requestOpenIdEmail = true;
+        } else if (m_pubsubMode == PubSubMode::Byok
+                   || (m_pubsubMode == PubSubMode::Auto && !effectiveProject.isEmpty())) {
+            // Mode B BYOK with a configured default project requests pubsub on
+            // Add Account too, falling back gracefully to polling if declined.
+            flow->requestPubSub = true;
+            flow->requirePubSub = false;
+        }
     }
     m_flow = std::move(flow);
     m_profileClient = new GmailClient(m_network, this);
@@ -375,8 +427,19 @@ void OAuthManager::startAuthorization(const QString &reauthorizeAccountId, bool 
     const QString redirectUri = m_loopback->redirectUri();
     m_flow->redirectUri = redirectUri;
     auto client = m_clientConfig;
-    if (m_flow->requestPubSub)
-        client.scope += ' ' + pubsubScope;
+    QStringList scopes = client.scope.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    if (m_flow->requestOpenIdEmail) {
+        if (!scopes.contains(QStringLiteral("openid"))) {
+            scopes.append(QStringLiteral("openid"));
+        }
+        if (!scopes.contains(QStringLiteral("email"))) {
+            scopes.append(QStringLiteral("email"));
+        }
+    }
+    if (m_flow->requestPubSub && !scopes.contains(pubsubScope)) {
+        scopes.append(pubsubScope);
+    }
+    client.scope = scopes.join(QLatin1Char(' '));
     const QUrl url = buildOAuthAuthorizationUrl(client, redirectUri, m_flow->pkce);
 
     emit authorizationStarted();
@@ -455,8 +518,10 @@ void OAuthManager::handleTokenReceived(const QString &requestId, const OAuthToke
             return;
         }
         if (m_flow->requestPubSub) {
-            const auto granted = token.scope.split(' ');
-            if (!granted.contains(pubsubScope) || !granted.contains(m_clientConfig.scope)) {
+            const auto granted = token.scope.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            const bool hasGmail = granted.contains(gmailReadonlyScope);
+            const bool hasPubSub = granted.contains(pubsubScope);
+            if (!hasGmail || (m_flow->requirePubSub && !hasPubSub)) {
                 failAuthorization(QStringLiteral("Gmail read-only and Pub/Sub access are both "
                                                  "required for live notifications."));
                 return;
@@ -877,6 +942,9 @@ void OAuthManager::refreshFinished(const QString &accountId, const OAuthToken &t
     OAuthToken updated = token;
     if (updated.refreshToken.isEmpty()) {
         updated.refreshToken = previous.refreshToken;
+    }
+    if (updated.idToken.isEmpty()) {
+        updated.idToken = previous.idToken;
     }
     if (updated.scope.isEmpty()) {
         updated.scope = previous.scope;

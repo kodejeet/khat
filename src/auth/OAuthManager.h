@@ -46,6 +46,8 @@ public:
 
     void setGmailApiBaseUrl(const QUrl &url);
     void setBrowserOpener(std::function<bool(const QUrl &)> opener);
+    void setPubSubConfig(bool enabled, PubSubMode mode, const QString &relayUrl,
+                         const QString &defaultProjectId);
 
     // Existing configured accounts are used to resolve duplicate email
     // addresses during Add Account. Tokens for removed accounts stay cached
@@ -58,6 +60,7 @@ public:
     void loadTokens();
 
     bool accessToken(const QString &accountId, QString *token) const override;
+    bool idToken(const QString &accountId, QString *token) const override;
 
     bool hasPubSubGrant(const QString &accountId) const override;
 
@@ -119,6 +122,8 @@ private:
         OAuthToken token;
         bool newAccount = false;
         bool requestPubSub = false;
+        bool requirePubSub = false;
+        bool requestOpenIdEmail = false;
     };
 
     enum class RequestKind
@@ -176,6 +181,10 @@ private:
     OAuthClientConfig m_clientConfig;
     bool m_clientConfigReady = false;
     QString m_clientConfigError;
+    bool m_pubsubEnabled = true;
+    PubSubMode m_pubsubMode = PubSubMode::Auto;
+    QString m_pubsubRelayUrl;
+    QString m_defaultPubSubProjectId;
     std::function<bool(const QUrl &)> m_browserOpener;
 
     QList<AccountConfig> m_accounts;

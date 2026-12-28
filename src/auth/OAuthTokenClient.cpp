@@ -183,6 +183,7 @@ void OAuthTokenClient::handleReply(QNetworkReply *reply, const QString &requestI
     OAuthToken token;
     token.accessToken = root.value(QStringLiteral("access_token")).toString();
     token.refreshToken = root.value(QStringLiteral("refresh_token")).toString();
+    token.idToken = root.value(QStringLiteral("id_token")).toString();
     token.tokenType = root.value(QStringLiteral("token_type")).toString();
     if (token.tokenType.isEmpty()) {
         token.tokenType = QStringLiteral("Bearer");
