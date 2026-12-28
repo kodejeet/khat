@@ -74,7 +74,7 @@ QByteArray decodeData(const QString &encoded)
 
 GmailPush::GmailPush(QNetworkAccessManager *network, QString email,
                      QString topic, QString subscription, QObject *parent)
-    : QObject(parent)
+    : PushListener(parent)
     , m_network(network)
     , m_email(std::move(email))
     , m_topic(std::move(topic))
@@ -196,7 +196,15 @@ void GmailPush::retry(int status, int retryAfter)
     if (status == 401 || status == 403 || status == 404)
         retryAfter = qMax(60, retryAfter);
     m_timer.start(m_backoff.nextDelayMs(retryAfter));
-    setStatus(QStringLiteral("Retrying, polling active"));
+    if (status == 403) {
+        setStatus(QStringLiteral("Retrying, polling active (IAM 403)"));
+    } else if (status == 404) {
+        setStatus(QStringLiteral("Retrying, polling active (missing 404)"));
+    } else if (status == 401) {
+        setStatus(QStringLiteral("Retrying, polling active (auth 401)"));
+    } else {
+        setStatus(QStringLiteral("Retrying, polling active"));
+    }
 }
 
 void GmailPush::isolationFailure()

@@ -5,6 +5,8 @@
 #include "auth/OAuthManager.h"
 #include "config/OAuthClientStore.h"
 #include "gmail/GmailPush.h"
+#include "gmail/PushListener.h"
+#include "gmail/RelayPush.h"
 #include "auth/SecretServiceTokenStore.h"
 #include "ipc/IpcProtocol.h"
 #include "notify/FreedesktopNotificationBackend.h"
@@ -162,7 +164,7 @@ bool AppController::initialize(QString *error)
                 if (!online) {
                     m_queuedAccountChecks.clear();
                 }
-                if (!m_monitoringPaused) {
+                if (!m_pubsubPaused) {
                     setPushOnline();
                 }
             });
@@ -170,7 +172,7 @@ bool AppController::initialize(QString *error)
 
     connect(&m_scheduler, &SyncScheduler::checkFinished, this, [this] {
         emit syncBatchFinished();
-        if (m_suspended || m_monitoringPaused) {
+        if (m_suspended || (m_pollingPaused && m_push.isEmpty())) {
             if (m_scheduler.isRunning() && !m_scheduler.isCheckRunning()) {
                 m_scheduler.stop();
             }
@@ -298,7 +300,8 @@ void AppController::setupOAuth()
         applyConfiguration(m_config.config());
         if (!m_queuedAccountChecks.isEmpty()) {
             const auto queued = std::exchange(m_queuedAccountChecks, {});
-            if (!m_scheduler.isCheckRunning() && !m_suspended && !m_monitoringPaused
+            if (!m_scheduler.isCheckRunning() && !m_suspended
+                && !(m_pollingPaused && m_push.isEmpty())
                 && m_connectivity.isOnline() && m_scheduler.isRunning()) {
                 for (const QString &accountId : queued) {
                     requestAccountCheck(accountId);
@@ -351,7 +354,8 @@ void AppController::setupOAuth()
     connect(manager, &OAuthManager::authorizationRequired, this,
             &AppController::handleAuthorizationRequired);
     connect(manager, &OAuthManager::tokenRefreshed, this, [this](const QString &accountId) {
-        if (m_refreshPending.remove(accountId) && !m_suspended && !m_monitoringPaused
+        if (m_refreshPending.remove(accountId) && !m_suspended
+            && !(m_pollingPaused && m_push.isEmpty())
             && m_scheduler.isRunning()) {
             m_retriedUnauthorized.insert(accountId);
             requestAccountCheck(accountId);
@@ -750,11 +754,29 @@ QString AppController::emailForAccount(const QString &accountId) const
 
 void AppController::applyConfiguration(const AppConfig &config)
 {
+    m_pollingPaused = !config.notifications.pollingEnabled;
+    m_pubsubPaused = !config.pubsub.enabled;
+    const OAuthClientConfig clientCfg = [this] {
+        const QString overridePath = m_options.paths.oauthClientFile;
+        if (!overridePath.isEmpty() && QFileInfo::exists(overridePath)) {
+            OAuthClientStore store(overridePath);
+            if (store.load(nullptr)) {
+                return store.config();
+            }
+        }
+        return builtInOAuthClientConfig();
+    }();
     if (m_oauthManager) {
         m_oauthManager->setAccounts(config.accounts);
+        m_oauthManager->setPubSubConfig(
+            config.pubsub.enabled,
+            config.pubsub.mode,
+            effectivePubSubRelayUrl(config, clientCfg.pubsubRelayUrl),
+            effectivePubSubProjectId(config, clientCfg.projectId));
     }
     m_dispatcher->setConfig(config.notifications);
-    m_dispatcher->setPaused(m_monitoringPaused);
+    m_dispatcher->setPaused(m_pollingPaused && m_pubsubPaused);
+    m_scheduler.setPollingPaused(m_pollingPaused);
     if (!m_scheduler.setIntervalMinutes(config.notifications.pollIntervalMinutes)) {
         qWarning().noquote() << "Ignoring an invalid polling interval.";
     }
@@ -803,17 +825,11 @@ void AppController::applyConfiguration(const AppConfig &config)
     }
     m_accountsAwaitingAuthorization = missingTokens;
 
-    if (m_monitoringPaused) {
-        m_checkAfterCurrent = false;
-        m_queuedAccountChecks.clear();
+    if (m_pubsubPaused) {
         clearPushListeners(true);
-        if (m_scheduler.isRunning()) {
-            m_scheduler.stop();
-        }
-        return;
+    } else {
+        updatePush();
     }
-
-    updatePush();
 
     if (requests.isEmpty()) {
         m_checkAfterCurrent = false;
@@ -821,6 +837,17 @@ void AppController::applyConfiguration(const AppConfig &config)
             m_queuedAccountChecks.clear();
         }
         m_scheduler.stop();
+        return;
+    }
+
+    // If scheduled polling is paused AND no push listener is active, stop the
+    // scheduler completely so zero background timers or requests run.
+    if (m_pollingPaused && m_push.isEmpty()) {
+        m_checkAfterCurrent = false;
+        m_queuedAccountChecks.clear();
+        if (m_scheduler.isRunning()) {
+            m_scheduler.stop();
+        }
         return;
     }
 
@@ -836,7 +863,7 @@ void AppController::applyConfiguration(const AppConfig &config)
         return;
     }
 
-    if (accountsChanged) {
+    if (accountsChanged && !m_pollingPaused) {
         if (m_scheduler.isCheckRunning()) {
             m_checkAfterCurrent = true;
         } else {
@@ -847,53 +874,125 @@ void AppController::applyConfiguration(const AppConfig &config)
 
 void AppController::updatePush()
 {
-    if (m_monitoringPaused) {
+    if (m_pubsubPaused) {
         clearPushListeners(true);
         return;
     }
     const auto &config = m_config.config();
+    const OAuthClientConfig clientCfg = [this] {
+        const QString overridePath = m_options.paths.oauthClientFile;
+        if (!overridePath.isEmpty() && QFileInfo::exists(overridePath)) {
+            OAuthClientStore store(overridePath);
+            if (store.load(nullptr)) {
+                return store.config();
+            }
+        }
+        return builtInOAuthClientConfig();
+    }();
+    const QString relayUrl = effectivePubSubRelayUrl(config, clientCfg.pubsubRelayUrl);
+    const QString defaultProject = effectivePubSubProjectId(config, clientCfg.projectId);
+    const QString defaultRelayTopic = clientCfg.pubsubTopic;
+
     QSet<QString> keep;
     QSet<QString> fallbackChecks;
     for (const auto &account : config.accounts) {
-        if (!config.notifications.enabled || !account.enabled || account.pubsubTopic.isEmpty()
-            || !m_tokenProvider->hasPubSubGrant(account.id))
+        if (!config.notifications.enabled || !account.enabled) {
             continue;
+        }
+        const PubSubMode mode = resolvedPubSubMode(config, account, relayUrl, defaultProject);
+        if (mode == PubSubMode::Off) {
+            continue;
+        }
         QString token;
-        if (!m_tokenProvider->accessToken(account.id, &token) || token.isEmpty())
+        if (!m_tokenProvider->accessToken(account.id, &token) || token.isEmpty()) {
             continue;
+        }
+        auto *network = m_options.syncNetwork ? m_options.syncNetwork.get() : &m_network;
+        if (mode == PubSubMode::Relay) {
+            keep.insert(account.id);
+            auto *&listener = m_push[account.id];
+            if (listener && (listener->transportName() != QLatin1String("relay")
+                             || listener->relayUrl() != relayUrl
+                             || listener->email() != account.email)) {
+                delete listener;
+                listener = nullptr;
+                if (m_scheduler.setAccountPushHealthy(account.id, false)
+                    && m_initialized && !m_suspended && !m_pollingPaused) {
+                    fallbackChecks.insert(account.id);
+                }
+            }
+            if (!listener) {
+                if (m_scheduler.setAccountPushHealthy(account.id, false) && m_initialized
+                    && !m_suspended && !m_pollingPaused) {
+                    fallbackChecks.insert(account.id);
+                }
+                listener = new RelayPush(network, account.email, relayUrl, defaultRelayTopic,
+                                         m_options.gmailApiBaseUrl, this);
+                connect(listener, &PushListener::statusChanged, this, &AppController::settingsChanged);
+                connect(listener, &PushListener::healthChanged, this,
+                        [this, id = account.id](bool healthy) {
+                    if (!m_scheduler.setAccountPushHealthy(id, healthy)) {
+                        return;
+                    }
+                    if (!healthy && m_initialized && !m_suspended && !m_pollingPaused) {
+                        requestAccountCheck(id);
+                    }
+                    emit settingsChanged();
+                });
+                connect(listener, &PushListener::mailboxChanged, this,
+                        [this, id = account.id](qint64 hint) {
+                    if (m_scheduler.accountBackoffFailureCount(id) || !m_scheduler.isRunning())
+                        return;
+                    AccountState state;
+                    if (m_state.accountState(id, &state) && state.historyId >= hint)
+                        return;
+                    requestAccountCheck(id);
+                });
+            }
+            QString idTok;
+            m_tokenProvider->idToken(account.id, &idTok);
+            listener->setIdentityToken(idTok);
+            listener->setToken(token);
+            continue;
+        }
+
+        // Mode B: BYOK direct Cloud Pub/Sub pull (explicit override or auto-derived).
+        const QString topic = resolvedPubSubTopic(config, account, defaultProject);
+        const QString subscription = resolvedPubSubSubscription(config, account, defaultProject);
+        if (topic.isEmpty() || !m_tokenProvider->hasPubSubGrant(account.id)) {
+            continue;
+        }
         keep.insert(account.id);
-        const QString subscription = resolvedPubSubSubscription(account);
         auto *&listener = m_push[account.id];
-        if (listener && (listener->topic() != account.pubsubTopic
+        if (listener && (listener->transportName() != QLatin1String("byok")
+                         || listener->topic() != topic
                          || listener->email() != account.email
                          || listener->subscription() != subscription)) {
             delete listener;
             listener = nullptr;
             if (m_scheduler.setAccountPushHealthy(account.id, false)
-                && m_initialized && !m_suspended) {
+                && m_initialized && !m_suspended && !m_pollingPaused) {
                 fallbackChecks.insert(account.id);
             }
         }
         if (!listener) {
             if (m_scheduler.setAccountPushHealthy(account.id, false) && m_initialized
-                && !m_suspended) {
+                && !m_suspended && !m_pollingPaused) {
                 fallbackChecks.insert(account.id);
             }
-            auto *network = m_options.syncNetwork ? m_options.syncNetwork.get() : &m_network;
-            listener = new GmailPush(network, account.email, account.pubsubTopic,
-                                     subscription, this);
-            connect(listener, &GmailPush::statusChanged, this, &AppController::settingsChanged);
-            connect(listener, &GmailPush::healthChanged, this,
+            listener = new GmailPush(network, account.email, topic, subscription, this);
+            connect(listener, &PushListener::statusChanged, this, &AppController::settingsChanged);
+            connect(listener, &PushListener::healthChanged, this,
                     [this, id = account.id](bool healthy) {
                 if (!m_scheduler.setAccountPushHealthy(id, healthy)) {
                     return;
                 }
-                if (!healthy && m_initialized && !m_suspended) {
+                if (!healthy && m_initialized && !m_suspended && !m_pollingPaused) {
                     requestAccountCheck(id);
                 }
                 emit settingsChanged();
             });
-            connect(listener, &GmailPush::mailboxChanged, this,
+            connect(listener, &PushListener::mailboxChanged, this,
                     [this, id = account.id](qint64 hint) {
                 // Pub/Sub can deliver duplicates and out-of-order messages. Do not
                 // bypass this account's Gmail rate limit or trust a hint as a cursor.
@@ -914,7 +1013,8 @@ void AppController::updatePush()
         auto *listener = m_push.take(id);
         const bool wasHealthy = m_scheduler.setAccountPushHealthy(id, false);
         delete listener;
-        if (wasHealthy && m_initialized && !m_suspended && !emailForAccount(id).isEmpty()) {
+        if (wasHealthy && m_initialized && !m_suspended && !m_pollingPaused
+            && !emailForAccount(id).isEmpty()) {
             fallbackChecks.insert(id);
         }
     }
@@ -926,7 +1026,8 @@ void AppController::updatePush()
 
 void AppController::requestAccountCheck(const QString &accountId)
 {
-    if (!m_initialized || m_suspended || m_monitoringPaused || !m_connectivity.isOnline()
+    if (!m_initialized || m_suspended || (m_pollingPaused && m_push.isEmpty())
+        || !m_connectivity.isOnline()
         || m_oauthInitialLoadPending || !m_scheduler.isRunning()) {
         return;
     }
@@ -948,7 +1049,7 @@ void AppController::requestAccountCheck(const QString &accountId)
 
 void AppController::setPushOnline()
 {
-    const bool online = !m_suspended && !m_monitoringPaused && m_connectivity.isOnline();
+    const bool online = !m_suspended && !m_pubsubPaused && m_connectivity.isOnline();
     for (auto *listener : std::as_const(m_push)) {
         listener->setOnline(online);
     }
@@ -964,7 +1065,26 @@ QString AppController::pushStatusForAccount(const QString &accountId) const
             break;
         }
     }
-    if (!found || found->pubsubTopic.isEmpty()) {
+    if (!found) {
+        return QString();
+    }
+    const OAuthClientConfig clientCfg = [this] {
+        const QString overridePath = m_options.paths.oauthClientFile;
+        if (!overridePath.isEmpty() && QFileInfo::exists(overridePath)) {
+            OAuthClientStore store(overridePath);
+            if (store.load(nullptr)) {
+                return store.config();
+            }
+        }
+        return builtInOAuthClientConfig();
+    }();
+    const QString relayUrl = effectivePubSubRelayUrl(config, clientCfg.pubsubRelayUrl);
+    const QString defaultProject = effectivePubSubProjectId(config, clientCfg.projectId);
+    const PubSubMode mode = resolvedPubSubMode(config, *found, relayUrl, defaultProject);
+    if (!config.pubsub.enabled) {
+        return QStringLiteral("Paused");
+    }
+    if (mode == PubSubMode::Off) {
         return QString();
     }
     if (!found->enabled) {
@@ -973,14 +1093,14 @@ QString AppController::pushStatusForAccount(const QString &accountId) const
     if (!config.notifications.enabled) {
         return QStringLiteral("Notifications disabled");
     }
-    if (m_monitoringPaused) {
-        return QStringLiteral("Paused (monitoring paused)");
-    }
     auto *listener = m_push.value(accountId);
     if (!listener) {
-        return m_tokenProvider->hasPubSubGrant(accountId)
-            ? QStringLiteral("Paused")
-            : QStringLiteral("Reauthorize for Pub/Sub");
+        if (mode == PubSubMode::Byok) {
+            return m_tokenProvider->hasPubSubGrant(accountId)
+                ? QStringLiteral("Paused")
+                : QStringLiteral("Reauthorize for Pub/Sub");
+        }
+        return QStringLiteral("Paused");
     }
     return listener->status();
 }
@@ -1008,10 +1128,13 @@ bool AppController::isAuthorizing() const
 
 QString AppController::pushStatus() const
 {
+    if (m_pubsubPaused) {
+        return QStringLiteral("Paused");
+    }
     QStringList states;
     const auto &config = m_config.config();
     for (const auto &account : config.accounts) {
-        if (!account.enabled || account.pubsubTopic.isEmpty() || !config.notifications.enabled) {
+        if (!account.enabled || !config.notifications.enabled) {
             continue;
         }
         const auto status = pushStatusForAccount(account.id);
@@ -1043,57 +1166,117 @@ void AppController::resume()
         return;
     }
     m_suspended = false;
-    if (m_monitoringPaused) {
-        qInfo().noquote() << "Session resumed; monitoring remains paused.";
+    if (m_pollingPaused && m_pubsubPaused) {
+        qInfo().noquote() << "Session resumed; polling and Pub/Sub remain paused.";
         emit settingsChanged();
         return;
     }
-    setPushOnline();
-    if (!m_initialized || m_accountRequests.isEmpty()) {
-        return;
+    if (m_initialized) {
+        applyConfiguration(m_config.config());
     }
-    if (!m_scheduler.isRunning()) {
-        m_scheduler.start();
-    } else if (m_scheduler.isCheckRunning()) {
-        m_checkAfterCurrent = true;
-    }
-    qInfo().noquote() << "Session resumed; polling resumed.";
+    qInfo().noquote() << "Session resumed; active channels resumed.";
 }
 
-bool AppController::setMonitoringPaused(bool paused, QString *message)
+bool AppController::setPollingPaused(bool paused, QString *message)
 {
-    if (m_monitoringPaused == paused) {
+    if (m_pollingPaused == paused) {
         if (message) {
-            *message = paused ? QStringLiteral("Monitoring is already paused.")
-                              : QStringLiteral("Monitoring is already active.");
+            *message = paused ? QStringLiteral("Scheduled polling is already paused.")
+                              : QStringLiteral("Scheduled polling is already active.");
         }
         return true;
     }
-    m_monitoringPaused = paused;
-    m_dispatcher->setPaused(paused);
+    AppConfig updated = m_config.config();
+    updated.notifications.pollingEnabled = !paused;
+    QString saveError;
+    if (!m_config.save(updated, &saveError)) {
+        if (message) {
+            *message = saveError;
+        }
+        return false;
+    }
+    ++m_configRevision;
+    m_pollingPaused = paused;
+    m_dispatcher->setPaused(m_pollingPaused && m_pubsubPaused);
+    m_scheduler.setPollingPaused(paused);
     if (paused) {
         m_queuedAccountChecks.clear();
         m_checkAfterCurrent = false;
-        clearPushListeners(true);
-        m_scheduler.stop();
-        // Cancel in-flight syncs immediately so pausing guarantees no further
-        // Gmail requests or notifications until explicitly resumed.
-        for (const auto &request : std::as_const(m_accountRequests)) {
-            m_sync.cancelAccount(request.accountId);
+        if (m_push.isEmpty()) {
+            m_scheduler.stop();
+            for (const auto &request : std::as_const(m_accountRequests)) {
+                m_sync.cancelAccount(request.accountId);
+            }
         }
         if (message) {
-            *message = QStringLiteral("Background monitoring paused.");
+            *message = m_push.isEmpty()
+                ? QStringLiteral("Scheduled polling paused.")
+                : QStringLiteral("Scheduled polling paused; Pub/Sub push remains active.");
         }
     } else {
         if (m_initialized) {
-            applyConfiguration(m_config.config());
+            applyConfiguration(updated);
         }
         if (message) {
-            *message = QStringLiteral("Background monitoring resumed.");
+            *message = QStringLiteral("Scheduled polling resumed.");
         }
     }
     emit settingsChanged();
     return true;
+}
+
+bool AppController::setPubSubPaused(bool paused, QString *message)
+{
+    if (m_pubsubPaused == paused) {
+        if (message) {
+            *message = paused ? QStringLiteral("Pub/Sub is already paused.")
+                              : QStringLiteral("Pub/Sub is already active.");
+        }
+        return true;
+    }
+    AppConfig updated = m_config.config();
+    updated.pubsub.enabled = !paused;
+    QString saveError;
+    if (!m_config.save(updated, &saveError)) {
+        if (message) {
+            *message = saveError;
+        }
+        return false;
+    }
+    ++m_configRevision;
+    m_pubsubPaused = paused;
+    m_dispatcher->setPaused(m_pollingPaused && m_pubsubPaused);
+    if (paused) {
+        clearPushListeners(true);
+        if (m_pollingPaused) {
+            m_scheduler.stop();
+        } else if (m_initialized && !m_suspended && !m_accountRequests.isEmpty()) {
+            if (!m_scheduler.isRunning()) {
+                m_scheduler.start();
+            } else {
+                m_scheduler.checkNow();
+            }
+        }
+        if (message) {
+            *message = m_pollingPaused
+                ? QStringLiteral("Pub/Sub paused.")
+                : QStringLiteral("Pub/Sub paused; scheduled polling remains active.");
+        }
+    } else {
+        if (m_initialized) {
+            applyConfiguration(updated);
+        }
+        if (message) {
+            *message = QStringLiteral("Pub/Sub resumed.");
+        }
+    }
+    emit settingsChanged();
+    return true;
+}
+
+bool AppController::setMonitoringPaused(bool paused, QString *message)
+{
+    return setPollingPaused(paused, message);
 }
 
 bool AppController::checkNow(QString *message, int *code)
@@ -1111,8 +1294,8 @@ bool AppController::checkNow(QString *message, int *code)
         setResult(QStringLiteral("The notifier is not initialized."), Ipc::ExitCode::Unavailable);
         return false;
     }
-    if (m_monitoringPaused) {
-        setResult(QStringLiteral("Monitoring is paused. Resume monitoring first."),
+    if (m_pollingPaused && m_push.isEmpty()) {
+        setResult(QStringLiteral("Monitoring is paused. Resume polling or Pub/Sub first."),
                   Ipc::ExitCode::Busy);
         return false;
     }
@@ -1175,8 +1358,8 @@ bool AppController::checkAccount(const QString &accountId, QString *message, int
         setResult(QStringLiteral("The notifier is not initialized."), Ipc::ExitCode::Unavailable);
         return false;
     }
-    if (m_monitoringPaused) {
-        setResult(QStringLiteral("Monitoring is paused. Resume monitoring first."),
+    if (m_pollingPaused && m_push.isEmpty()) {
+        setResult(QStringLiteral("Monitoring is paused. Resume polling or Pub/Sub first."),
                   Ipc::ExitCode::Busy);
         return false;
     }
@@ -1288,6 +1471,7 @@ bool AppController::updateConfigPatch(const QJsonObject &patch, QString *error)
             }
             static const QSet<QString> allowedNotifyKeys{
                 QStringLiteral("enabled"),
+                QStringLiteral("polling_enabled"),
                 QStringLiteral("show_preview"),
                 QStringLiteral("include_updates"),
                 QStringLiteral("poll_interval_minutes"),
@@ -1305,6 +1489,45 @@ bool AppController::updateConfigPatch(const QJsonObject &patch, QString *error)
                 notifyObj.insert(nit.key(), nit.value());
             }
             merged.insert(QStringLiteral("notifications"), notifyObj);
+        } else if (it.key() == QStringLiteral("pubsub")) {
+            if (!it.value().isObject()) {
+                m_notificationError = QStringLiteral("pubsub must be an object.");
+                if (error) {
+                    *error = m_notificationError;
+                }
+                emit settingsChanged();
+                return false;
+            }
+            QJsonObject pubsubObj = merged.value(QStringLiteral("pubsub")).toObject();
+            const QJsonObject pubsubPatch = it.value().toObject();
+            if (pubsubPatch.isEmpty()) {
+                m_notificationError = QStringLiteral("Pub/Sub patch is empty.");
+                if (error) {
+                    *error = m_notificationError;
+                }
+                emit settingsChanged();
+                return false;
+            }
+            static const QSet<QString> allowedPubSubKeys{
+                QStringLiteral("enabled"),
+                QStringLiteral("mode"),
+                QStringLiteral("relay_url"),
+                QStringLiteral("project_id"),
+                QStringLiteral("topic_prefix"),
+            };
+            for (auto pit = pubsubPatch.constBegin(); pit != pubsubPatch.constEnd(); ++pit) {
+                if (!allowedPubSubKeys.contains(pit.key())) {
+                    m_notificationError =
+                        QStringLiteral("Unknown pubsub setting: %1.").arg(pit.key());
+                    if (error) {
+                        *error = m_notificationError;
+                    }
+                    emit settingsChanged();
+                    return false;
+                }
+                pubsubObj.insert(pit.key(), pit.value().isNull() ? QJsonValue(QString()) : pit.value());
+            }
+            merged.insert(QStringLiteral("pubsub"), pubsubObj);
         } else {
             m_notificationError = QStringLiteral("Unknown configuration setting: %1.").arg(it.key());
             if (error) {
@@ -1613,9 +1836,34 @@ bool AppController::validateFiles(const AppPaths &paths, QStringList *errors,
 
 QJsonObject AppController::settingsSnapshot()
 {
+    const AppConfig &cfg = m_config.config();
+    const OAuthClientConfig clientCfg = [this] {
+        const QString overridePath = m_options.paths.oauthClientFile;
+        if (!overridePath.isEmpty() && QFileInfo::exists(overridePath)) {
+            OAuthClientStore store(overridePath);
+            if (store.load(nullptr)) {
+                return store.config();
+            }
+        }
+        return builtInOAuthClientConfig();
+    }();
+    const QString relayUrl = effectivePubSubRelayUrl(cfg, clientCfg.pubsubRelayUrl);
+    const QString defaultProject = effectivePubSubProjectId(cfg, clientCfg.projectId);
+
     // Never serialize the scheduler's requests or OAuth tokens/secrets.
     QJsonArray states;
     for (const auto &state : m_state.accountStates()) {
+        const AccountConfig *acc = findAccount(state.accountId);
+        const PubSubMode effectiveMode = acc
+            ? resolvedPubSubMode(cfg, *acc, relayUrl, defaultProject)
+            : PubSubMode::Off;
+        const QString effectiveTopic = acc
+            ? resolvedPubSubTopic(cfg, *acc, defaultProject, clientCfg.pubsubTopic)
+            : QString();
+        const QString effectiveSub = (acc && effectiveMode == PubSubMode::Byok)
+            ? resolvedPubSubSubscription(cfg, *acc, defaultProject)
+            : QString();
+        auto *listener = m_push.value(state.accountId);
         states.append(QJsonObject{
             {"id", state.accountId},
             {"last", state.lastSyncEpoch},
@@ -1624,6 +1872,10 @@ QJsonObject AppController::settingsSnapshot()
             {"historyId", state.historyId},
             {"push", pushStatusForAccount(state.accountId)},
             {"pushHealthy", m_scheduler.isAccountPushHealthy(state.accountId)},
+            {"pushTransport", listener ? listener->transportName() : QString()},
+            {"pubsubMode", pubSubModeToString(effectiveMode)},
+            {"effectivePubSubTopic", effectiveTopic},
+            {"effectivePubSubSubscription", effectiveSub},
             {"hasPubSubGrant", hasPubSubGrant(state.accountId)},
             {"authorized", hasCachedToken(state.accountId)},
             {"nextDue", m_scheduler.accountNextCheckEpoch(state.accountId)},
@@ -1633,7 +1885,7 @@ QJsonObject AppController::settingsSnapshot()
     const OAuthClientStatus client = oauthClientStatus();
     return {{"version", 1},
             {"revision", static_cast<qint64>(m_configRevision)},
-            {"config", appConfigToJson(m_config.config())},
+            {"config", appConfigToJson(cfg)},
             {"states", states},
             {"busy", isAuthorizing()},
             {"removing", hasPendingRemovals()},
@@ -1645,11 +1897,16 @@ QJsonObject AppController::settingsSnapshot()
             {"online", m_connectivity.isOnline()},
             {"connection", m_connectivity.stateText()},
             {"push", pushStatus()},
+            {"pubsubMode", pubSubModeToString(cfg.pubsub.mode)},
+            {"defaultPubSubProject", defaultProject},
+            {"defaultRelayConfigured", !relayUrl.isEmpty()},
             {"next", m_scheduler.nextCheckEpoch()},
             {"success", m_scheduler.lastSuccessEpoch()},
             {"lastError", m_scheduler.lastError().left(500)},
             {"running", m_scheduler.isRunning()},
-            {"paused", m_monitoringPaused},
+            {"paused", m_pollingPaused},
+            {"pollingPaused", m_pollingPaused},
+            {"pubsubPaused", m_pubsubPaused},
             {"suspended", m_suspended},
             {"backoff", m_scheduler.backoffFailureCount()},
             {"checking", m_scheduler.isCheckRunning()},
@@ -1679,9 +1936,13 @@ void AppController::handleSettingsCommand(const QJsonObject &command)
             showAccountMessage(error, true);
         }
     } else if (action == "pause") {
-        setMonitoringPaused(true, &error);
+        setPollingPaused(true, &error);
     } else if (action == "resume") {
-        setMonitoringPaused(false, &error);
+        setPollingPaused(false, &error);
+    } else if (action == "pubsub_pause") {
+        setPubSubPaused(true, &error);
+    } else if (action == "pubsub_resume") {
+        setPubSubPaused(false, &error);
     } else if (action == "test_notification") {
         sendTestNotification({}, &error);
     } else if (action == "config_patch") {

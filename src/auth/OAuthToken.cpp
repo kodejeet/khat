@@ -8,6 +8,9 @@ QJsonObject oauthTokenToJson(const OAuthToken &token)
     QJsonObject object;
     object.insert(QStringLiteral("access_token"), token.accessToken);
     object.insert(QStringLiteral("refresh_token"), token.refreshToken);
+    if (!token.idToken.isEmpty()) {
+        object.insert(QStringLiteral("id_token"), token.idToken);
+    }
     object.insert(QStringLiteral("token_type"),
                   token.tokenType.isEmpty() ? QStringLiteral("Bearer") : token.tokenType);
     object.insert(QStringLiteral("scope"), token.scope);
@@ -29,7 +32,8 @@ bool oauthTokenFromJson(const QJsonObject &object, OAuthToken *token, QString *e
         return fail(QStringLiteral("No token output was provided."));
     }
     for (const QString &key : {QStringLiteral("access_token"), QStringLiteral("refresh_token"),
-                               QStringLiteral("token_type"), QStringLiteral("scope")}) {
+                               QStringLiteral("id_token"), QStringLiteral("token_type"),
+                               QStringLiteral("scope")}) {
         const QJsonValue value = object.value(key);
         if (!value.isUndefined() && !value.isString()) {
             return fail(QStringLiteral("Stored OAuth token field %1 is invalid.").arg(key));
@@ -43,6 +47,7 @@ bool oauthTokenFromJson(const QJsonObject &object, OAuthToken *token, QString *e
     OAuthToken parsed;
     parsed.accessToken = object.value(QStringLiteral("access_token")).toString();
     parsed.refreshToken = object.value(QStringLiteral("refresh_token")).toString();
+    parsed.idToken = object.value(QStringLiteral("id_token")).toString();
     parsed.tokenType = object.value(QStringLiteral("token_type")).toString();
     if (parsed.tokenType.isEmpty()) {
         parsed.tokenType = QStringLiteral("Bearer");

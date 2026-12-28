@@ -780,14 +780,34 @@ bool DaemonCommandRouter::handleJsonRequest(const Ipc::IpcRequest &request, QJso
     }
     if (cmd == QStringLiteral("service.pause")) {
         QString msg;
-        m_controller->setMonitoringPaused(true, &msg);
+        m_controller->setPollingPaused(true, &msg);
         *message = msg;
         return true;
     }
     if (cmd == QStringLiteral("service.resume")) {
         QString msg;
-        m_controller->setMonitoringPaused(false, &msg);
+        m_controller->setPollingPaused(false, &msg);
         *message = msg;
+        return true;
+    }
+    if (cmd == QStringLiteral("pubsub.pause")) {
+        QString msg;
+        if (!m_controller->setPubSubPaused(true, &msg)) {
+            return setErr(msg, Ipc::ExitCode::ConfigError);
+        }
+        *message = msg;
+        return true;
+    }
+    if (cmd == QStringLiteral("pubsub.resume")) {
+        QString msg;
+        if (!m_controller->setPubSubPaused(false, &msg)) {
+            return setErr(msg, Ipc::ExitCode::ConfigError);
+        }
+        *message = msg;
+        return true;
+    }
+    if (cmd == QStringLiteral("pubsub.status")) {
+        *data = buildFullStatus(false);
         return true;
     }
     if (cmd == QStringLiteral("service.background")) {

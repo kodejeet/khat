@@ -1,9 +1,9 @@
 #pragma once
 
+#include "gmail/PushListener.h"
 #include "sync/BackoffPolicy.h"
 
 #include <QJsonObject>
-#include <QObject>
 #include <QTimer>
 
 class QNetworkAccessManager;
@@ -11,7 +11,7 @@ class QNetworkReply;
 
 // One dedicated subscription per account. A hint never advances the durable
 // history cursor. Only SyncService commits successfully fetched mail.
-class GmailPush final : public QObject
+class GmailPush final : public PushListener
 {
     Q_OBJECT
 public:
@@ -19,18 +19,14 @@ public:
               QString subscription = QString(), QObject *parent = nullptr);
     ~GmailPush() override;
 
-    void setToken(const QString &token);
-    void setOnline(bool online);
-    QString status() const { return m_status; }
-    bool isHealthy() const { return m_healthy; }
-    QString topic() const { return m_topic; }
-    QString subscription() const { return m_subscription; }
-    QString email() const { return m_email; }
-
-signals:
-    void mailboxChanged(qint64 historyId);
-    void statusChanged();
-    void healthChanged(bool healthy);
+    void setToken(const QString &token) override;
+    void setOnline(bool online) override;
+    QString status() const override { return m_status; }
+    bool isHealthy() const override { return m_healthy; }
+    QString topic() const override { return m_topic; }
+    QString subscription() const override { return m_subscription; }
+    QString email() const override { return m_email; }
+    QString transportName() const override { return QStringLiteral("byok"); }
 
 private:
     enum class Operation { Watch, Pull, Acknowledge };

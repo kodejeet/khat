@@ -143,6 +143,7 @@ private slots:
     void loadsCachedTokensAndReportsMissing();
     void addsAccountAfterProfileVerification();
     void pubsubOnlyOnExplicitReauthorization();
+    void relayAndByokDefaultScopes();
     void duplicateEmailReusesExistingAccount();
     void reauthorizeRejectsDifferentAccount();
     void refreshPreservesRefreshAndInvalidGrantRequiresReauth();
@@ -332,6 +333,79 @@ void TestOAuthManager::pubsubOnlyOnExplicitReauthorization()
     QTRY_COMPARE(finished.count(), 1);
     QVERIFY(manager.hasPubSubGrant("a"));
     QCOMPARE(store->saveCalls, 1);
+}
+
+void TestOAuthManager::relayAndByokDefaultScopes()
+{
+    // 1) Mode A relay requests openid email and never requests the sensitive pubsub scope.
+    {
+        FakeGmailServer server;
+        QVERIFY(server.start());
+        FixtureNetwork network(server);
+        auto owner = std::make_unique<FakeOAuthTokenStore>();
+        OAuthManager manager(std::move(owner), &network);
+        QVERIFY(manager.setOAuthClientConfig(testClientConfig(server.apiBaseUrl())));
+        manager.setGmailApiBaseUrl(server.apiBaseUrl());
+        manager.setPubSubConfig(true, PubSubMode::Relay,
+                                QStringLiteral("https://push.example.com"), QString());
+        QString requested;
+        server.handler = [&](const QUrl &url, const QByteArray &) -> FakeGmailServer::Response {
+            if (url.path() == "/token") {
+                return {200,
+                        QByteArrayLiteral(
+                            "{\"access_token\":\"a1\",\"refresh_token\":\"r1\","
+                            "\"id_token\":\"hdr.pay.sig\",\"token_type\":\"Bearer\","
+                            "\"expires_in\":3600,"
+                            "\"scope\":\"https://www.googleapis.com/auth/gmail.readonly openid email\"}")};
+            }
+            return {200, R"({"emailAddress":"relay@example.com","historyId":"10"})"};
+        };
+        manager.setBrowserOpener([&](const QUrl &url) {
+            requested = QUrlQuery(url).queryItemValue("scope", QUrl::FullyDecoded);
+            scheduleCallback(&network, url, "code-relay");
+            return true;
+        });
+        QSignalSpy finished(&manager, &OAuthManager::authorizationFinished);
+        QVERIFY(manager.beginAddAccount());
+        QVERIFY(requested.contains("openid"));
+        QVERIFY(requested.contains("email"));
+        QVERIFY(!requested.contains("pubsub"));
+        QTRY_COMPARE(finished.count(), 1);
+        QString idTok;
+        QVERIFY(manager.idToken(finished.first().first().toString(), &idTok));
+        QCOMPARE(idTok, QStringLiteral("hdr.pay.sig"));
+    }
+
+    // 2) Mode B BYOK with default project requests pubsub on Add Account and
+    //    gracefully falls back to polling if the user grants gmail.readonly only.
+    {
+        FakeGmailServer server;
+        QVERIFY(server.start());
+        FixtureNetwork network(server);
+        auto owner = std::make_unique<FakeOAuthTokenStore>();
+        OAuthManager manager(std::move(owner), &network);
+        QVERIFY(manager.setOAuthClientConfig(testClientConfig(server.apiBaseUrl())));
+        manager.setGmailApiBaseUrl(server.apiBaseUrl());
+        manager.setPubSubConfig(true, PubSubMode::Byok, QString(),
+                                QStringLiteral("my-byok-project"));
+        QString requested;
+        server.handler = [&](const QUrl &url, const QByteArray &) -> FakeGmailServer::Response {
+            if (url.path() == "/token") {
+                return {200, tokenResponse("a2", "r2")};
+            }
+            return {200, R"({"emailAddress":"byok@example.com","historyId":"11"})"};
+        };
+        manager.setBrowserOpener([&](const QUrl &url) {
+            requested = QUrlQuery(url).queryItemValue("scope", QUrl::FullyDecoded);
+            scheduleCallback(&network, url, "code-byok");
+            return true;
+        });
+        QSignalSpy finished(&manager, &OAuthManager::authorizationFinished);
+        QVERIFY(manager.beginAddAccount());
+        QVERIFY(requested.contains("https://www.googleapis.com/auth/pubsub"));
+        QTRY_COMPARE(finished.count(), 1);
+        QVERIFY(!manager.hasPubSubGrant(finished.first().first().toString()));
+    }
 }
 
 void TestOAuthManager::addsAccountAfterProfileVerification()

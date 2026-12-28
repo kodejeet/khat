@@ -47,6 +47,8 @@ public:
 
     bool start();
     void stop();
+    void setPollingPaused(bool paused);
+    bool isPollingPaused() const { return m_pollingPaused; }
     bool checkNow();
     bool checkAccount(const QString &accountId);
 
@@ -98,6 +100,7 @@ private:
     qint64 m_pushSafetyIntervalMs =
         static_cast<qint64>(kPushSafetyIntervalMinutes) * 60 * 1000;
     bool m_active = false;
+    bool m_pollingPaused = false;
     bool m_checkRunning = false;
     bool m_offlineDeferred = false;
     qint64 m_lastCheckEpoch = 0;

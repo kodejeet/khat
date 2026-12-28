@@ -1,12 +1,15 @@
 #include "app/AppController.h"
 #include "auth/AccessTokenProvider.h"
 #include "gmail/GmailPush.h"
+#include "gmail/RelayPush.h"
 #include "support/FakeGmailServer.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSet>
 #include <QSignalSpy>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QUrlQuery>
 #include <QtTest>
@@ -100,6 +103,10 @@ private slots:
     void fallbackPollingResumesWithoutGrantOfflineAndSuspend();
     void listenerFailureAndRecoveryToggleFallbackPolling();
     void isolationFailureUsesFallbackPollingWithoutAck();
+    void iam403ShowsClearFallbackReason();
+    void independentPollingAndPubSubToggles();
+    void perAccountBackoffDoesNotSuppressOtherAccountsPush();
+    void relayPushStreamsHintsAndNeverLeaksGmailToken();
 };
 
 void TestGmailPush::configIsOptionalAndRequiresDedicatedResources()
@@ -908,6 +915,258 @@ void TestGmailPush::isolationFailureUsesFallbackPollingWithoutAck()
     QTest::qWait(150);
     QCOMPARE(ackRequests, 1);
     app.shutdown();
+}
+
+void TestGmailPush::iam403ShowsClearFallbackReason()
+{
+    FakeGmailServer server;
+    FixtureNetwork network(server);
+    server.handler = [](const QUrl &url, const QByteArray &) -> FakeGmailServer::Response {
+        if (url.path().endsWith("/watch"))
+            return {200, watch()};
+        return {403, "{}"};
+    };
+    GmailPush listener(&network, email, topic);
+    listener.setToken("fake");
+    listener.setOnline(true);
+    QTRY_VERIFY(listener.status().contains(QStringLiteral("IAM 403")));
+    QVERIFY(listener.status().startsWith(QStringLiteral("Retrying")));
+    QVERIFY(!listener.isHealthy());
+}
+
+void TestGmailPush::independentPollingAndPubSubToggles()
+{
+    QTemporaryDir dir;
+    AppControllerOptions options;
+    options.paths = AppPaths::fromConfigDir(dir.path());
+    options.paths.stateFile = dir.filePath("state.db");
+    options.subscribeToSleep = false;
+    FakeGmailServer server;
+    auto tokens = std::make_shared<Tokens>();
+    options.syncNetwork = std::make_shared<FixtureNetwork>(server);
+
+    AppConfig config = defaultAppConfig();
+    config.notifications.pollIntervalMinutes = 5;
+    config.accounts = {{"a", email, {}, true, topic}};
+    ConfigStore store(options.paths.configFile);
+    QVERIFY(store.save(config));
+    {
+        StateDatabase db(options.paths.stateFile);
+        QVERIFY(db.open());
+        QVERIFY(db.ensureAccount("a", email));
+        QVERIFY(db.commitStagedBaseline("a", 1, 499, nullptr));
+    }
+
+    int checks = 0;
+    bool deliverEvent = false;
+    server.handler = [&](const QUrl &url, const QByteArray &) -> FakeGmailServer::Response {
+        const QString path = url.path();
+        if (path.endsWith("/watch"))
+            return {200, watch()};
+        if (path.endsWith(":pull")) {
+            if (deliverEvent) {
+                deliverEvent = false;
+                return {200, json({{"receivedMessages",
+                                    QJsonArray{pushEvent("evt-1", email, "510")}}})};
+            }
+            return {200, json({{"receivedMessages", QJsonArray{}}})};
+        }
+        if (path.endsWith(":acknowledge"))
+            return {200, "{}"};
+        if (path.endsWith("/history")) {
+            ++checks;
+            return {200, json({{"historyId", QString::number(500 + checks)}})};
+        }
+        return {404, "{}"};
+    };
+
+    AppController app(options, tokens);
+    app.connectivityMonitor()->setSimulatedState(ConnectivityMonitor::State::Online);
+    QVERIFY(app.initialize());
+    QTRY_VERIFY_WITH_TIMEOUT(app.scheduler()->isAccountPushHealthy("a"), 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(!app.scheduler()->isCheckRunning(), 3000);
+
+    // 1) Pause scheduled polling while Pub/Sub stays enabled: nextCheck is 0,
+    //    yet Pub/Sub push still wakes up sync immediately!
+    QString msg;
+    QVERIFY(app.setPollingPaused(true, &msg));
+    QVERIFY(app.isPollingPaused());
+    QVERIFY(!app.isPubSubPaused());
+    QCOMPARE(app.scheduler()->nextCheckEpoch(), 0);
+    QCOMPARE(app.settingsSnapshot()["push"].toString(), QStringLiteral("Listening"));
+    const int beforePush = checks;
+    deliverEvent = true;
+    QTRY_VERIFY_WITH_TIMEOUT(checks > beforePush, 4000);
+    QTRY_VERIFY_WITH_TIMEOUT(!app.scheduler()->isCheckRunning(), 3000);
+
+    // 2) Resume polling, then pause Pub/Sub: Pub/Sub becomes Paused and
+    //    scheduled interval polling takes over immediately!
+    QVERIFY(app.setPollingPaused(false, &msg));
+    QVERIFY(app.setPubSubPaused(true, &msg));
+    QVERIFY(!app.isPollingPaused());
+    QVERIFY(app.isPubSubPaused());
+    QCOMPARE(app.settingsSnapshot()["push"].toString(), QStringLiteral("Paused"));
+    QVERIFY(!app.scheduler()->isAccountPushHealthy("a"));
+    QTRY_VERIFY_WITH_TIMEOUT(app.scheduler()->nextCheckEpoch() > 0, 3000);
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    QVERIFY(qAbs(app.scheduler()->nextCheckEpoch() - (now + 5 * 60)) <= 10);
+
+    // 3) Pause both: scheduler stops cleanly.
+    QVERIFY(app.setPollingPaused(true, &msg));
+    QVERIFY(!app.scheduler()->isRunning());
+    QVERIFY(app.configStore()->config().notifications.pollingEnabled == false);
+    QVERIFY(app.configStore()->config().pubsub.enabled == false);
+    app.shutdown();
+}
+
+void TestGmailPush::perAccountBackoffDoesNotSuppressOtherAccountsPush()
+{
+    QTemporaryDir dir;
+    AppControllerOptions options;
+    options.paths = AppPaths::fromConfigDir(dir.path());
+    options.paths.stateFile = dir.filePath("state.db");
+    options.subscribeToSleep = false;
+    FakeGmailServer server;
+    auto tokens = std::make_shared<Tokens>();
+    tokens->tokens.insert("a", QStringLiteral("token-a"));
+    tokens->tokens.insert("b", QStringLiteral("token-b"));
+    options.syncNetwork = std::make_shared<FixtureNetwork>(server);
+
+    AppConfig config = defaultAppConfig();
+    config.notifications.pollIntervalMinutes = 5;
+    config.accounts = {
+        {"a", emailA, {}, true, topicA},
+        {"b", emailB, {}, true, topicB},
+    };
+    ConfigStore store(options.paths.configFile);
+    QVERIFY(store.save(config));
+    {
+        StateDatabase db(options.paths.stateFile);
+        QVERIFY(db.open());
+        QVERIFY(db.ensureAccount("a", emailA));
+        QVERIFY(db.ensureAccount("b", emailB));
+        QVERIFY(db.commitStagedBaseline("a", 1, 499, nullptr));
+        QVERIFY(db.commitStagedBaseline("b", 1, 499, nullptr));
+    }
+
+    int checksB = 0;
+    bool emitEventB = false;
+    server.bodyHandler = [&](const QUrl &url, const QByteArray &authorization,
+                             const QByteArray &) -> FakeGmailServer::Response {
+        const QString path = url.path();
+        if (path.endsWith("/watch"))
+            return {200, watch()};
+        if (path.endsWith(":pull")) {
+            if (url.toString().contains("inbox-b-sub") && emitEventB) {
+                emitEventB = false;
+                return {200, json({{"receivedMessages",
+                                    QJsonArray{pushEvent("ack-b", emailB, "600")}}})};
+            }
+            return {200, json({{"receivedMessages", QJsonArray{}}})};
+        }
+        if (path.endsWith(":acknowledge"))
+            return {200, "{}"};
+        if (path.endsWith("/history")) {
+            if (authorization == "Bearer token-a") {
+                return {500, "{}"};
+            }
+            ++checksB;
+            return {200, json({{"historyId", QString::number(500 + checksB)}})};
+        }
+        return {404, "{}"};
+    };
+
+    AppController app(options, tokens);
+    app.connectivityMonitor()->setSimulatedState(ConnectivityMonitor::State::Online);
+    QVERIFY(app.initialize());
+    QTRY_VERIFY_WITH_TIMEOUT(app.scheduler()->accountBackoffFailureCount("a") == 1, 4000);
+    QCOMPARE(app.scheduler()->accountBackoffFailureCount("b"), 0);
+    QTRY_VERIFY_WITH_TIMEOUT(app.scheduler()->isAccountPushHealthy("b"), 4000);
+    QTRY_VERIFY_WITH_TIMEOUT(!app.scheduler()->isCheckRunning(), 3000);
+
+    const int beforeB = checksB;
+    emitEventB = true;
+    QTRY_VERIFY_WITH_TIMEOUT(checksB > beforeB, 4000);
+    app.shutdown();
+}
+
+void TestGmailPush::relayPushStreamsHintsAndNeverLeaksGmailToken()
+{
+    QTcpServer relay;
+    QVERIFY(relay.listen(QHostAddress::LocalHost, 0));
+    QByteArray sessionBody;
+    QByteArray streamAuth;
+    QTcpSocket *streamClient = nullptr;
+    QObject::connect(&relay, &QTcpServer::newConnection, &relay, [&] {
+        while (auto *sock = relay.nextPendingConnection()) {
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock] {
+                const QByteArray raw = sock->readAll();
+                if (raw.startsWith("POST /v1/session")) {
+                    const int sep = raw.indexOf("\r\n\r\n");
+                    sessionBody = sep >= 0 ? raw.mid(sep + 4) : QByteArray();
+                    const QByteArray resp = R"({"sessionToken":"relay-sess-1","expiresIn":3600,"watchTopic":"projects/khat-prod/topics/gmail-events"})";
+                    sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                + QByteArray::number(resp.size()) + "\r\nConnection: close\r\n\r\n"
+                                + resp);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                } else if (raw.startsWith("GET /v1/stream")) {
+                    const int idx = raw.toLower().indexOf("authorization:");
+                    if (idx >= 0) {
+                        const int end = raw.indexOf("\r\n", idx);
+                        streamAuth = raw.mid(idx, end - idx).trimmed();
+                    }
+                    streamClient = sock;
+                    sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                                "Cache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n"
+                                "event: ready\ndata: {}\n\n");
+                    sock->flush();
+                }
+            });
+        }
+    });
+
+    FakeGmailServer gmail;
+    QVERIFY(gmail.listen(QHostAddress::LocalHost, 0));
+    int watchCount = 0;
+    gmail.handler = [&](const QUrl &url, const QByteArray &) -> FakeGmailServer::Response {
+        if (url.path().endsWith("/watch")) {
+            ++watchCount;
+            return {200, watch()};
+        }
+        return {404, "{}"};
+    };
+
+    QNetworkAccessManager network;
+    const QString relayBase = QStringLiteral("http://127.0.0.1:%1").arg(relay.serverPort());
+    const QUrl gmailBase(QStringLiteral("http://127.0.0.1:%1/gmail/v1").arg(gmail.serverPort()));
+    RelayPush listener(&network, email, relayBase, QString(), gmailBase);
+    QSignalSpy changed(&listener, &PushListener::mailboxChanged);
+    listener.setToken(QStringLiteral("secret-gmail-access-token"));
+    listener.setIdentityToken(QStringLiteral("oidc-id-token-only"));
+    listener.setOnline(true);
+
+    QTRY_COMPARE_WITH_TIMEOUT(listener.status(), QStringLiteral("Listening"), 4000);
+    QVERIFY(listener.isHealthy());
+    QCOMPARE(watchCount, 1);
+    QVERIFY(!sessionBody.contains("secret-gmail-access-token"));
+    QVERIFY(sessionBody.contains("oidc-id-token-only"));
+    QVERIFY(streamAuth.contains("relay-sess-1"));
+    QVERIFY(!streamAuth.contains("secret-gmail-access-token"));
+    QVERIFY(streamClient != nullptr);
+
+    // Foreign mailbox hint is ignored; matching mailbox hint triggers signal.
+    streamClient->write("event: mailbox\ndata: {\"emailAddress\":\"other@example.org\",\"historyId\":\"900\"}\n\n");
+    streamClient->write("event: mailbox\ndata: {\"emailAddress\":\"user@example.org\",\"historyId\":\"901\"}\n\n");
+    streamClient->flush();
+    QTRY_COMPARE_WITH_TIMEOUT(changed.count(), 1, 3000);
+    QCOMPARE(changed.first().first().toLongLong(), 901);
+
+    // Dropping the relay stream marks listener unhealthy for polling fallback.
+    streamClient->disconnectFromHost();
+    QTRY_VERIFY_WITH_TIMEOUT(!listener.isHealthy(), 3000);
+    QVERIFY(listener.status().startsWith(QStringLiteral("Retrying relay")));
+    listener.setOnline(false);
 }
 
 QTEST_GUILESS_MAIN(TestGmailPush)

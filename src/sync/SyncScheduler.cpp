@@ -56,7 +56,7 @@ const SyncAccountRequest *SyncScheduler::findAccount(const QString &accountId) c
 
 qint64 SyncScheduler::accountNextCheckEpoch(const QString &accountId) const
 {
-    if (!m_active || !findAccount(accountId)) {
+    if (!m_active || m_pollingPaused || !findAccount(accountId)) {
         return 0;
     }
     if (m_connectivity && !m_connectivity->isOnline()) {
@@ -77,7 +77,7 @@ bool SyncScheduler::setIntervalMinutes(int minutes)
     if (m_intervalMinutes == minutes)
         return true;
     m_intervalMinutes = minutes;
-    if (m_active && !m_checkRunning && m_timer.isActive()) {
+    if (m_active && !m_pollingPaused && !m_checkRunning && m_timer.isActive()) {
         const qint64 now = nowMs();
         for (const SyncAccountRequest &account : std::as_const(m_accounts)) {
             if (!m_pushHealthy.contains(account.accountId)) {
@@ -97,7 +97,7 @@ bool SyncScheduler::setPushSafetyIntervalMs(int intervalMs)
     if (m_pushSafetyIntervalMs == intervalMs)
         return true;
     m_pushSafetyIntervalMs = intervalMs;
-    if (m_active && !m_checkRunning && m_timer.isActive()) {
+    if (m_active && !m_pollingPaused && !m_checkRunning && m_timer.isActive()) {
         const qint64 now = nowMs();
         for (const SyncAccountRequest &account : std::as_const(m_accounts)) {
             if (m_pushHealthy.contains(account.accountId)) {
@@ -229,8 +229,39 @@ bool SyncScheduler::start()
         deferForOffline();
         return true;
     }
+    if (m_pollingPaused) {
+        m_timer.stop();
+        m_nextCheckEpoch = 0;
+        emit scheduleChanged();
+        return true;
+    }
     beginCheck(m_accounts);
     return true;
+}
+
+void SyncScheduler::setPollingPaused(bool paused)
+{
+    if (m_pollingPaused == paused) {
+        return;
+    }
+    m_pollingPaused = paused;
+    if (m_pollingPaused) {
+        m_timer.stop();
+        m_nextCheckEpoch = 0;
+        emit scheduleChanged();
+        return;
+    }
+    if (m_active && !m_checkRunning) {
+        const qint64 now = nowMs();
+        for (const SyncAccountRequest &account : std::as_const(m_accounts)) {
+            if (!m_pushHealthy.contains(account.accountId)) {
+                m_dueAtMs.insert(account.accountId, now);
+            }
+        }
+        scheduleEarliest();
+    } else {
+        emit scheduleChanged();
+    }
 }
 
 void SyncScheduler::stop()
@@ -301,12 +332,17 @@ void SyncScheduler::handleOnlineChanged(bool online)
     }
     m_offlineDeferred = false;
     m_timer.stop();
+    if (m_pollingPaused) {
+        m_nextCheckEpoch = 0;
+        emit scheduleChanged();
+        return;
+    }
     beginCheck(m_accounts);
 }
 
 void SyncScheduler::runCheck()
 {
-    if (!m_active || m_checkRunning || !m_sync) {
+    if (!m_active || m_pollingPaused || m_checkRunning || !m_sync) {
         return;
     }
     if (m_connectivity && !m_connectivity->isOnline()) {
@@ -465,7 +501,8 @@ void SyncScheduler::deferForOffline()
 
 void SyncScheduler::scheduleEarliest()
 {
-    if (!m_active) {
+    if (!m_active || m_pollingPaused) {
+        m_timer.stop();
         m_nextCheckEpoch = 0;
         emit scheduleChanged();
         return;

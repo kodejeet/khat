@@ -159,7 +159,7 @@ void printStatus(const QJsonObject &status, bool running, bool json)
         << ", preview " << (notify.value(QStringLiteral("show_preview")).toBool(true) ? "on" : "off")
         << ", updates " << (notify.value(QStringLiteral("include_updates")).toBool(true) ? "on" : "off")
         << ", interval "
-        << formatInterval(notify.value(QStringLiteral("poll_interval_minutes")).toInt(180))
+        << formatInterval(notify.value(QStringLiteral("poll_interval_minutes")).toInt(10))
         << '\n';
 
     const QJsonArray accounts = config.value(QStringLiteral("accounts")).toArray();
@@ -266,7 +266,7 @@ void printNotifications(const QJsonObject &config, bool json)
     out << "Updates category: "
         << (notify.value(QStringLiteral("include_updates")).toBool(true) ? "on" : "off") << '\n';
     out << "Check interval: "
-        << formatInterval(notify.value(QStringLiteral("poll_interval_minutes")).toInt(180)) << '\n';
+        << formatInterval(notify.value(QStringLiteral("poll_interval_minutes")).toInt(10)) << '\n';
     out << "Always excluded: Promotions, Social, Forums, Spam, Trash\n";
 }
 
@@ -451,11 +451,21 @@ void printHelp(const QString &topic)
             << "  start [--json]                             Start the background daemon\n"
             << "  stop [--json] | quit [--json]              Stop the background daemon\n"
             << "  restart [--json]                           Restart the background daemon\n"
-            << "  pause [--json]                             Pause polling and Pub/Sub\n"
-            << "  resume [--json]                            Resume monitoring\n"
+            << "  pause [--json]                             Pause scheduled polling (Pub/Sub stays active)\n"
+            << "  resume [--json]                            Resume scheduled polling\n"
             << "  background on|off [--json]                 Keep khatd running after UI closes\n"
             << "  autostart status|enable|disable [--json]   Manage login autostart unit\n"
             << "  logs [-n <lines>] [-f]                     Follow or read systemd journal logs\n";
+        return;
+    }
+    if (topic == QStringLiteral("pubsub")) {
+        out << "Usage: khat pubsub <subcommand> [options]\n\n"
+            << "  status [--json]                            Show Pub/Sub mode, defaults, and health\n"
+            << "  pause [--json]                             Pause Pub/Sub (polling stays active)\n"
+            << "  resume [--json]                            Resume Pub/Sub\n"
+            << "  mode auto|relay|byok|off [--json]          Set Pub/Sub transport mode\n"
+            << "  project <gcp-project-id|clear> [--json]    Set default BYOK project for auto-derivation\n"
+            << "  relay <https-url|clear> [--json]           Set Mode A push relay URL override\n";
         return;
     }
 
@@ -469,6 +479,7 @@ void printHelp(const QString &topic)
         << "  khat config <cmd> ...                      Inspect, set, or validate configuration\n"
         << "  khat oauth status [--json]                 Inspect OAuth client and grant status\n"
         << "  khat service <cmd> ...                     Daemon lifecycle, pause, and autostart\n"
+        << "  khat pubsub <cmd> ...                      Pub/Sub mode, defaults, and pause/resume\n"
         << "  khat settings open|close                   Open or close khat-settings GUI\n"
         << "  khat privacy [--open] [--json]             Privacy summary and documentation links\n"
         << "  khat help [<topic>]                        Detailed help (account, notify, config, service)\n"

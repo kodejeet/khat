@@ -11,12 +11,14 @@ struct OAuthToken
 {
     QString accessToken;
     QString refreshToken;
+    QString idToken;
     QString tokenType = QStringLiteral("Bearer");
     QString scope;
     QDateTime expiresAt;
 
     bool hasAccessToken() const { return !accessToken.isEmpty(); }
     bool hasRefreshToken() const { return !refreshToken.isEmpty(); }
+    bool hasIdToken() const { return !idToken.isEmpty(); }
     bool isAccessTokenExpired(const QDateTime &now = QDateTime::currentDateTimeUtc()) const
     {
         return expiresAt.isValid() && expiresAt <= now;

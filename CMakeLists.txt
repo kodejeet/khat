@@ -11,6 +11,9 @@ include(GNUInstallDirs)
 
 option(KHAT_BUILD_CLI "Build the khat command-line frontend" ON)
 option(KHAT_BUILD_GUI "Build the khat-settings graphical frontend" ON)
+set(KHAT_DEFAULT_RELAY_URL "" CACHE STRING "Optional built-in production push relay base URL (HTTPS)")
+set(KHAT_DEFAULT_PUBSUB_TOPIC "" CACHE STRING "Optional built-in production Gmail watch Pub/Sub topic")
+set(KHAT_DEFAULT_PUBSUB_PROJECT_ID "" CACHE STRING "Optional built-in default GCP project ID for BYOK Pub/Sub derivation")
 
 if(NOT KHAT_BUILD_CLI AND NOT KHAT_BUILD_GUI)
     message(FATAL_ERROR "At least one of KHAT_BUILD_CLI or KHAT_BUILD_GUI must be ON.")
@@ -37,6 +40,11 @@ add_library(khat_config STATIC
 )
 target_include_directories(khat_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(khat_config PUBLIC Qt6::Core)
+target_compile_definitions(khat_config PUBLIC
+    KHAT_DEFAULT_RELAY_URL="${KHAT_DEFAULT_RELAY_URL}"
+    KHAT_DEFAULT_PUBSUB_TOPIC="${KHAT_DEFAULT_PUBSUB_TOPIC}"
+    KHAT_DEFAULT_PUBSUB_PROJECT_ID="${KHAT_DEFAULT_PUBSUB_PROJECT_ID}"
+)
 
 # Shared Qt IPC client, daemon launcher, systemd helper, and /proc matching.
 add_library(khat_ipc STATIC
@@ -89,8 +97,11 @@ add_library(khat_core STATIC
     src/config/OAuthClientStore.h
     src/connectivity/ConnectivityMonitor.cpp
     src/connectivity/ConnectivityMonitor.h
+    src/gmail/PushListener.h
     src/gmail/GmailPush.cpp
     src/gmail/GmailPush.h
+    src/gmail/RelayPush.cpp
+    src/gmail/RelayPush.h
     src/gmail/GmailClient.cpp
     src/gmail/GmailClient.h
     src/gmail/GmailError.h

@@ -19,7 +19,7 @@
 #include <memory>
 
 class AccessTokenProvider;
-class GmailPush;
+class PushListener;
 class NotificationBackend;
 class NotificationDispatcher;
 class NotificationService;
@@ -77,6 +77,8 @@ public:
         const QString &error)>;
     bool checkNow(QString *message = nullptr, int *code = nullptr);
     bool checkAccount(const QString &accountId, QString *message = nullptr, int *code = nullptr);
+    bool setPollingPaused(bool paused, QString *message = nullptr);
+    bool setPubSubPaused(bool paused, QString *message = nullptr);
     bool setMonitoringPaused(bool paused, QString *message = nullptr);
     bool updateConfigPatch(const QJsonObject &patch, QString *error = nullptr);
     bool updateAccount(const QString &accountId, const QJsonObject &patch,
@@ -111,7 +113,9 @@ public:
     const AppPaths &paths() const { return m_options.paths; }
 
     bool isSuspended() const { return m_suspended; }
-    bool isMonitoringPaused() const { return m_monitoringPaused; }
+    bool isPollingPaused() const { return m_pollingPaused; }
+    bool isPubSubPaused() const { return m_pubsubPaused; }
+    bool isMonitoringPaused() const { return m_pollingPaused; }
     bool isWaitingForAuthorization() const
     {
         return m_accountsAwaitingAuthorization > 0;
@@ -186,7 +190,7 @@ private:
     std::unique_ptr<NotificationDispatcher> m_dispatcher;
     std::unique_ptr<PowerMonitor> m_powerMonitor;
     QList<SyncAccountRequest> m_accountRequests;
-    QHash<QString, GmailPush *> m_push;
+    QHash<QString, PushListener *> m_push;
     QHash<quint64, std::function<void(bool, const QString &)>> m_pendingTestNotifications;
     QHash<QString, PendingRemoval> m_pendingRemovals;
     quint64 m_nextTestReceipt = (1ULL << 62);
@@ -199,7 +203,8 @@ private:
     int m_accountsAwaitingAuthorization = 0;
     bool m_initialized = false;
     bool m_suspended = false;
-    bool m_monitoringPaused = false;
+    bool m_pollingPaused = false;
+    bool m_pubsubPaused = false;
     bool m_checkAfterCurrent = false;
     QSet<QString> m_refreshPending;
     QSet<QString> m_retriedUnauthorized;

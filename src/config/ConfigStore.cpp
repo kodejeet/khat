@@ -107,12 +107,47 @@ bool appConfigFromJson(const QJsonObject &object, AppConfig *config, QStringList
             const QJsonObject notifications = notificationsValue.toObject();
             readBool(notifications, QStringLiteral("enabled"), &parsed.notifications.enabled,
                      &localErrors);
+            readBool(notifications, QStringLiteral("polling_enabled"),
+                     &parsed.notifications.pollingEnabled, &localErrors);
             readInt(notifications, QStringLiteral("poll_interval_minutes"),
                     &parsed.notifications.pollIntervalMinutes, &localErrors);
             readBool(notifications, QStringLiteral("include_updates"),
                      &parsed.notifications.includeUpdates, &localErrors);
             readBool(notifications, QStringLiteral("show_preview"),
                      &parsed.notifications.showPreview, &localErrors);
+        }
+    }
+
+    const QJsonValue pubsubValue = object.value(QStringLiteral("pubsub"));
+    if (!pubsubValue.isUndefined()) {
+        if (!pubsubValue.isObject()) {
+            localErrors << QStringLiteral("pubsub must be an object.");
+        } else {
+            const QJsonObject pubsub = pubsubValue.toObject();
+            readBool(pubsub, QStringLiteral("enabled"), &parsed.pubsub.enabled, &localErrors);
+            QString modeStr;
+            if (readString(pubsub, QStringLiteral("mode"), &modeStr, &localErrors)
+                && !modeStr.isEmpty()) {
+                if (!pubSubModeFromString(modeStr, &parsed.pubsub.mode)) {
+                    localErrors << QStringLiteral(
+                        "pubsub.mode must be auto, relay, byok, or off.");
+                }
+            }
+            if (readString(pubsub, QStringLiteral("relay_url"), &parsed.pubsub.relayUrl,
+                           &localErrors)) {
+                parsed.pubsub.relayUrl = parsed.pubsub.relayUrl.trimmed();
+            }
+            if (readString(pubsub, QStringLiteral("project_id"), &parsed.pubsub.projectId,
+                           &localErrors)) {
+                parsed.pubsub.projectId = parsed.pubsub.projectId.trimmed();
+            }
+            if (readString(pubsub, QStringLiteral("topic_prefix"), &parsed.pubsub.topicPrefix,
+                           &localErrors)) {
+                parsed.pubsub.topicPrefix = parsed.pubsub.topicPrefix.trimmed();
+                if (parsed.pubsub.topicPrefix.isEmpty()) {
+                    parsed.pubsub.topicPrefix = QStringLiteral("khat-");
+                }
+            }
         }
     }
 
@@ -152,11 +187,38 @@ QJsonObject appConfigToJson(const AppConfig &config)
 
     QJsonObject notifications;
     notifications.insert(QStringLiteral("enabled"), config.notifications.enabled);
+    if (!config.notifications.pollingEnabled) {
+        notifications.insert(QStringLiteral("polling_enabled"), false);
+    }
     notifications.insert(QStringLiteral("poll_interval_minutes"),
                          config.notifications.pollIntervalMinutes);
     notifications.insert(QStringLiteral("include_updates"), config.notifications.includeUpdates);
     notifications.insert(QStringLiteral("show_preview"), config.notifications.showPreview);
     root.insert(QStringLiteral("notifications"), notifications);
+
+    const bool defaultPubSub = config.pubsub.enabled
+        && config.pubsub.mode == PubSubMode::Auto
+        && config.pubsub.relayUrl.isEmpty()
+        && config.pubsub.projectId.isEmpty()
+        && (config.pubsub.topicPrefix.isEmpty()
+            || config.pubsub.topicPrefix == QStringLiteral("khat-"));
+    if (!defaultPubSub) {
+        QJsonObject pubsub;
+        pubsub.insert(QStringLiteral("enabled"), config.pubsub.enabled);
+        pubsub.insert(QStringLiteral("mode"), pubSubModeToString(config.pubsub.mode));
+        if (!config.pubsub.relayUrl.isEmpty()) {
+            pubsub.insert(QStringLiteral("relay_url"), config.pubsub.relayUrl);
+        }
+        if (!config.pubsub.projectId.isEmpty()) {
+            pubsub.insert(QStringLiteral("project_id"), config.pubsub.projectId);
+        }
+        if (!config.pubsub.topicPrefix.isEmpty()
+            && config.pubsub.topicPrefix != QStringLiteral("khat-")) {
+            pubsub.insert(QStringLiteral("topic_prefix"), config.pubsub.topicPrefix);
+        }
+        root.insert(QStringLiteral("pubsub"), pubsub);
+    }
+
     root.insert(QStringLiteral("run_in_background"), config.runInBackground);
 
     return root;
