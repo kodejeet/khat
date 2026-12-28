@@ -163,6 +163,21 @@ void SyncScheduler::setConnectivityMonitor(ConnectivityMonitor *monitor)
     }
 }
 
+int SyncScheduler::backoffFailureCount() const
+{
+    int maxFailures = 0;
+    for (auto it = m_accountBackoff.cbegin(); it != m_accountBackoff.cend(); ++it) {
+        maxFailures = qMax(maxFailures, it.value().failureCount());
+    }
+    return maxFailures;
+}
+
+int SyncScheduler::accountBackoffFailureCount(const QString &accountId) const
+{
+    const auto it = m_accountBackoff.constFind(accountId);
+    return it == m_accountBackoff.cend() ? 0 : it.value().failureCount();
+}
+
 void SyncScheduler::setAccounts(const QList<SyncAccountRequest> &accounts)
 {
     QList<SyncAccountRequest> deduped;
@@ -182,6 +197,7 @@ void SyncScheduler::setAccounts(const QList<SyncAccountRequest> &accounts)
         if (!ids.contains(id)) {
             m_pushHealthy.remove(id);
             m_dueAtMs.remove(id);
+            m_accountBackoff.remove(id);
         }
     }
     const bool idsChanged = previousIds != ids;
@@ -205,7 +221,7 @@ bool SyncScheduler::start()
         return false;
     }
     m_active = true;
-    m_backoff.reset();
+    m_accountBackoff.clear();
     m_offlineDeferred = false;
     emit runningChanged();
     if (m_connectivity && !m_connectivity->isOnline()) {
@@ -383,11 +399,9 @@ void SyncScheduler::finishCheck()
     m_lastResults = m_results;
 
     bool allSuccess = true;
-    int retryAfter = 0;
     for (const SyncResult &result : std::as_const(m_results)) {
         if (!result.success) {
             allSuccess = false;
-            retryAfter = qMax(retryAfter, result.retryAfterSeconds);
             if (m_lastError.isEmpty()) {
                 m_lastError = result.error;
             }
@@ -395,26 +409,29 @@ void SyncScheduler::finishCheck()
     }
 
     const qint64 finishMs = nowMs();
-    qint64 backoffMs = 0;
     if (allSuccess) {
-        m_backoff.reset();
         m_lastSuccessEpoch = finishMs / 1000;
         m_lastError.clear();
-    } else {
-        backoffMs = m_backoff.nextDelayMs(retryAfter);
     }
 
     QSet<QString> completedAccounts;
     for (const SyncResult &result : std::as_const(m_results)) {
         completedAccounts.insert(result.accountId);
         if (!findAccount(result.accountId)) {
+            m_accountBackoff.remove(result.accountId);
             continue;
         }
-        const qint64 cadenceMs = m_pushHealthy.contains(result.accountId)
-            ? m_pushSafetyIntervalMs
-            : intervalMs();
-        m_dueAtMs.insert(result.accountId,
-                         finishMs + (result.success ? cadenceMs : backoffMs));
+        if (result.success) {
+            m_accountBackoff.remove(result.accountId);
+            const qint64 cadenceMs = m_pushHealthy.contains(result.accountId)
+                ? m_pushSafetyIntervalMs
+                : intervalMs();
+            m_dueAtMs.insert(result.accountId, finishMs + cadenceMs);
+        } else {
+            const qint64 accountBackoffMs =
+                m_accountBackoff[result.accountId].nextDelayMs(result.retryAfterSeconds);
+            m_dueAtMs.insert(result.accountId, finishMs + accountBackoffMs);
+        }
     }
     // A canceled account may have no result; keep any surviving account
     // scheduled instead of leaving it without a due time.

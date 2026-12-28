@@ -3,6 +3,7 @@
 #include "ipc/IpcProtocol.h"
 
 #include <QObject>
+#include <QPointer>
 #include <QProcess>
 #include <QTimer>
 
@@ -60,7 +61,7 @@ private:
     QString m_settingsExecutable;
     SnapshotProvider m_snapshotProvider;
     CommandHandler m_commandHandler;
-    QLocalSocket *m_socket = nullptr;
+    QPointer<QLocalSocket> m_socket;
     QByteArray m_buffer;
     QProcess m_child;
     QTimer m_update;
@@ -68,6 +69,7 @@ private:
     qint64 m_activation = 0;
     qint64 m_streamId = 0;
     bool m_closing = false;
+    bool m_daemonQuitting = false;
     bool m_childClosing = false;
     bool m_reopen = false;
     bool m_dirty = false;

@@ -21,6 +21,11 @@ UiSession::UiSession(QString socketPath, SnapshotProvider snapshotProvider, QObj
             m_closeTimeout.stop();
             m_closing = m_childClosing = m_reopen = false;
         }
+        // systemd stops the cgroup with SIGTERM and daemon shutdown closes the
+        // UI socket; do not log expected shutdown termination as a crash.
+        if (error == QProcess::Crashed && (m_daemonQuitting || m_closing)) {
+            return;
+        }
         qWarning("Settings GUI failed: %s", qPrintable(m_child.errorString()));
     });
     connect(&m_child, &QProcess::finished, this, [this] {
@@ -53,9 +58,12 @@ UiSession::~UiSession()
 {
     notifyDaemonQuitting();
     if (m_child.state() != QProcess::NotRunning) {
-        if (!m_child.waitForFinished(500)) {
-            m_child.kill();
-            m_child.waitForFinished(500);
+        if (!m_child.waitForFinished(1000)) {
+            m_child.terminate();
+            if (!m_child.waitForFinished(1000)) {
+                m_child.kill();
+                m_child.waitForFinished(500);
+            }
         }
     }
 }
@@ -134,8 +142,11 @@ void UiSession::close()
         m_childClosing = true;
     }
     if (m_socket) {
+        QPointer<QLocalSocket> sock = m_socket;
         sendEvent(QStringLiteral("close"));
-        m_socket->flush();
+        if (sock) {
+            sock->flush();
+        }
     } else if (m_child.state() != QProcess::NotRunning) {
         m_child.terminate();
     }
@@ -147,10 +158,17 @@ void UiSession::notifyDaemonQuitting()
     m_reopen = false;
     m_update.stop();
     m_closing = true;
+    m_daemonQuitting = true;
     if (m_socket) {
+        QPointer<QLocalSocket> sock = m_socket;
         sendEvent(QStringLiteral("closing"));
-        m_socket->flush();
-        m_socket->disconnectFromServer();
+        if (sock) {
+            sock->flush();
+        }
+        // flush() can synchronously trigger disconnected() and clear m_socket.
+        if (sock) {
+            sock->disconnectFromServer();
+        }
     }
 }
 
@@ -159,30 +177,43 @@ bool UiSession::attach(QLocalSocket *socket, const Ipc::IpcRequest &request)
     if (!socket) {
         return true;
     }
+    QPointer<QLocalSocket> safeNew(socket);
     // Single-window enforcement: if a UI is already attached and not closing,
     // raise it and tell the newcomer to exit immediately without creating a window.
     if (m_socket && !m_closing) {
         ++m_activation;
         sendEvent(QStringLiteral("activate"), {{QStringLiteral("activation"), m_activation}});
-        socket->write(Ipc::encodeIpcReply(
-            request.id, true, static_cast<int>(Ipc::ExitCode::Ok),
-            {{QStringLiteral("already_open"), true}},
-            QStringLiteral("Settings window raised.")));
-        socket->flush();
-        QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
-        socket->disconnectFromServer();
+        if (safeNew) {
+            safeNew->write(Ipc::encodeIpcReply(
+                request.id, true, static_cast<int>(Ipc::ExitCode::Ok),
+                {{QStringLiteral("already_open"), true}},
+                QStringLiteral("Settings window raised.")));
+            if (safeNew) {
+                safeNew->flush();
+            }
+            if (safeNew) {
+                QObject::connect(safeNew, &QLocalSocket::disconnected, safeNew, &QObject::deleteLater);
+                safeNew->disconnectFromServer();
+            }
+        }
         return true;
     }
     if (m_socket) {
         // Old socket is still closing; refuse cleanly and trigger reopen after disconnect.
         m_reopen = true;
-        socket->write(Ipc::encodeIpcReply(
-            request.id, true, static_cast<int>(Ipc::ExitCode::Ok),
-            {{QStringLiteral("already_open"), true}},
-            QStringLiteral("Settings window is reopening.")));
-        socket->flush();
-        QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
-        socket->disconnectFromServer();
+        if (safeNew) {
+            safeNew->write(Ipc::encodeIpcReply(
+                request.id, true, static_cast<int>(Ipc::ExitCode::Ok),
+                {{QStringLiteral("already_open"), true}},
+                QStringLiteral("Settings window is reopening.")));
+            if (safeNew) {
+                safeNew->flush();
+            }
+            if (safeNew) {
+                QObject::connect(safeNew, &QLocalSocket::disconnected, safeNew, &QObject::deleteLater);
+                safeNew->disconnectFromServer();
+            }
+        }
         return true;
     }
 
@@ -205,13 +236,18 @@ bool UiSession::attach(QLocalSocket *socket, const Ipc::IpcRequest &request)
         }
     });
 
-    m_socket->write(Ipc::encodeIpcReply(
+    QPointer<QLocalSocket> sock = m_socket;
+    sock->write(Ipc::encodeIpcReply(
         request.id, true, static_cast<int>(Ipc::ExitCode::Ok),
         {{QStringLiteral("already_open"), false},
          {QStringLiteral("activation"), m_activation}},
         QStringLiteral("Attached.")));
-    m_socket->flush();
-    publish();
+    if (sock) {
+        sock->flush();
+    }
+    if (m_socket) {
+        publish();
+    }
     return true;
 }
 
@@ -247,8 +283,11 @@ void UiSession::publish()
         snapshot.insert(QStringLiteral("activation"), m_activation);
     }
     m_activate = false;
+    QPointer<QLocalSocket> sock = m_socket;
     sendEvent(QStringLiteral("snapshot"), snapshot);
-    m_socket->flush();
+    if (sock) {
+        sock->flush();
+    }
 }
 
 void UiSession::handleSocketReadyRead()
@@ -278,10 +317,17 @@ void UiSession::handleSocketReadyRead()
         Ipc::IpcRequest request;
         QString parseError;
         if (!Ipc::decodeIpcRequest(line, &request, &parseError)) {
-            m_socket->write(Ipc::encodeIpcReply(
-                0, false, static_cast<int>(Ipc::ExitCode::Usage), {}, {}, parseError));
-            m_socket->flush();
-            m_socket->abort();
+            QPointer<QLocalSocket> sock = m_socket;
+            if (sock) {
+                sock->write(Ipc::encodeIpcReply(
+                    0, false, static_cast<int>(Ipc::ExitCode::Usage), {}, {}, parseError));
+            }
+            if (sock) {
+                sock->flush();
+            }
+            if (sock) {
+                sock->abort();
+            }
             return;
         }
         if (request.cmd == QStringLiteral("ui.close")) {
@@ -292,9 +338,17 @@ void UiSession::handleSocketReadyRead()
                 m_childClosing = true;
             }
             m_reopen = needReopen;
-            m_socket->write(Ipc::encodeIpcReply(request.id, true, 0));
-            m_socket->flush();
-            m_socket->disconnectFromServer();
+            QPointer<QLocalSocket> sock = m_socket;
+            if (sock) {
+                sock->write(Ipc::encodeIpcReply(request.id, true, 0));
+            }
+            if (sock) {
+                sock->flush();
+            }
+            // flush() can trigger disconnected() synchronously and clear m_socket.
+            if (sock) {
+                sock->disconnectFromServer();
+            }
             return;
         }
         if (m_commandHandler) {
@@ -309,10 +363,13 @@ void UiSession::handleSocketReadyRead()
             if (!ok && code == static_cast<int>(Ipc::ExitCode::Ok)) {
                 code = static_cast<int>(Ipc::ExitCode::Error);
             }
-            m_socket->write(Ipc::encodeIpcReply(
+            QPointer<QLocalSocket> sock = m_socket;
+            sock->write(Ipc::encodeIpcReply(
                 request.id, ok, code, data, Ipc::sanitizeLineText(message, 1024),
                 Ipc::sanitizeLineText(error, 1024)));
-            m_socket->flush();
+            if (sock) {
+                sock->flush();
+            }
         }
     }
 }

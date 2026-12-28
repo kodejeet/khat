@@ -13,12 +13,27 @@
 #include <QIcon>
 #include <QJsonObject>
 #include <QPointer>
+#include <QSocketNotifier>
 #include <QStyleHints>
 #include <QTimer>
 
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
 #include <memory>
+#include <unistd.h>
 
 namespace {
+int g_sigPipe[2] = {-1, -1};
+
+void handleTerminationSignal(int)
+{
+    if (g_sigPipe[1] >= 0) {
+        const char byte = 1;
+        while (::write(g_sigPipe[1], &byte, 1) < 0 && errno == EINTR) {}
+    }
+}
+
 QIcon applicationIcon()
 {
     const QIcon themed = QIcon::fromTheme(QStringLiteral("khat"));
@@ -90,6 +105,26 @@ int main(int argc, char **argv)
     bool closingByDaemon = false;
     bool closingByUser = false;
     bool reconnected = false;
+
+    std::unique_ptr<QSocketNotifier> signalNotifier;
+    if (::pipe(g_sigPipe) == 0) {
+        ::fcntl(g_sigPipe[0], F_SETFL, O_NONBLOCK);
+        ::fcntl(g_sigPipe[1], F_SETFL, O_NONBLOCK);
+        ::fcntl(g_sigPipe[0], F_SETFD, FD_CLOEXEC);
+        ::fcntl(g_sigPipe[1], F_SETFD, FD_CLOEXEC);
+        ::signal(SIGTERM, handleTerminationSignal);
+        ::signal(SIGINT, handleTerminationSignal);
+        signalNotifier = std::make_unique<QSocketNotifier>(
+            g_sigPipe[0], QSocketNotifier::Read, &app);
+        QObject::connect(signalNotifier.get(), &QSocketNotifier::activated, &app, [&] {
+            char buf[32];
+            while (::read(g_sigPipe[0], buf, sizeof(buf)) > 0) {}
+            closingByDaemon = true;
+            client.closeGracefully();
+            window.reset();
+            app.exit(0);
+        });
+    }
 
     auto ensureWindow = [&] {
         if (window) {
@@ -287,7 +322,12 @@ int main(int argc, char **argv)
                                     || msg.event == QStringLiteral("closing")) {
                              closingByDaemon = true;
                              client.closeGracefully();
-                             QTimer::singleShot(50, &app, [&] { app.exit(0); });
+                             if (msg.event == QStringLiteral("closing")) {
+                                 window.reset();
+                                 app.exit(0);
+                             } else {
+                                 QTimer::singleShot(50, &app, [&] { app.exit(0); });
+                             }
                          }
                      });
 
@@ -322,5 +362,17 @@ int main(int argc, char **argv)
         });
     });
 
-    return app.exec();
+    const int rc = app.exec();
+    signalNotifier.reset();
+    ::signal(SIGTERM, SIG_DFL);
+    ::signal(SIGINT, SIG_DFL);
+    if (g_sigPipe[0] >= 0) {
+        ::close(g_sigPipe[0]);
+        g_sigPipe[0] = -1;
+    }
+    if (g_sigPipe[1] >= 0) {
+        ::close(g_sigPipe[1]);
+        g_sigPipe[1] = -1;
+    }
+    return rc;
 }

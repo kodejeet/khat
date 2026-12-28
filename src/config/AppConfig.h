@@ -19,7 +19,7 @@ struct AccountConfig
 struct NotificationConfig
 {
     bool enabled = true;
-    int pollIntervalMinutes = 180;
+    int pollIntervalMinutes = 10;
     bool includeUpdates = true;
     bool showPreview = true;
 };
@@ -32,7 +32,7 @@ struct AppConfig
     bool runInBackground = true;
 };
 
-constexpr int kDefaultPollIntervalMinutes = 180;
+constexpr int kDefaultPollIntervalMinutes = 10;
 constexpr int kMinPollIntervalMinutes = 5;
 constexpr int kMaxPollIntervalMinutes = 24 * 60;
 

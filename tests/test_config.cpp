@@ -46,7 +46,7 @@ static AccountConfig account(const QString &id, const QString &email)
 void TestConfig::defaultsAreValid()
 {
     const AppConfig config = defaultAppConfig();
-    QCOMPARE(config.notifications.pollIntervalMinutes, 180);
+    QCOMPARE(config.notifications.pollIntervalMinutes, 10);
     QVERIFY(config.notifications.enabled);
     QVERIFY(config.notifications.includeUpdates);
     QVERIFY(config.notifications.showPreview);
@@ -145,7 +145,7 @@ void TestConfig::missingConfigIsFirstLaunch()
     ConfigStore store(dir.filePath(QStringLiteral("config.json")));
     QString error;
     QVERIFY2(store.load(&error), qPrintable(error));
-    QCOMPARE(store.config().notifications.pollIntervalMinutes, 180);
+    QCOMPARE(store.config().notifications.pollIntervalMinutes, 10);
 }
 
 void TestConfig::oauthPlaceholdersRejected()

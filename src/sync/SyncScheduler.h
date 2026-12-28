@@ -59,7 +59,8 @@ public:
     qint64 accountNextCheckEpoch(const QString &accountId) const;
     QString lastError() const { return m_lastError; }
     QList<SyncResult> lastResults() const { return m_lastResults; }
-    int backoffFailureCount() const { return m_backoff.failureCount(); }
+    int backoffFailureCount() const;
+    int accountBackoffFailureCount(const QString &accountId) const;
 
 signals:
     void checkStarted();
@@ -92,8 +93,8 @@ private:
     QSet<QString> m_pendingAccounts;
     QList<SyncResult> m_results;
     QList<SyncResult> m_lastResults;
-    BackoffPolicy m_backoff;
-    int m_intervalMinutes = 180;
+    QHash<QString, BackoffPolicy> m_accountBackoff;
+    int m_intervalMinutes = 10;
     qint64 m_pushSafetyIntervalMs =
         static_cast<qint64>(kPushSafetyIntervalMinutes) * 60 * 1000;
     bool m_active = false;

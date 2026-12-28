@@ -237,12 +237,19 @@ void SingleInstance::handleNewConnection()
                         socket->setProperty("commandHandled", true);
                         const bool looksJson = buffer->trimmed().startsWith('{');
                         if (looksJson) {
+                            QPointer<QLocalSocket> safeSock(socket);
                             const QByteArray reply = Ipc::encodeIpcReply(
                                 0, false, static_cast<int>(Ipc::ExitCode::Usage), {}, {},
                                 QStringLiteral("IPC request exceeded the size limit."));
-                            socket->write(reply);
-                            socket->flush();
-                            socket->disconnectFromServer();
+                            if (safeSock) {
+                                safeSock->write(reply);
+                            }
+                            if (safeSock) {
+                                safeSock->flush();
+                            }
+                            if (safeSock) {
+                                safeSock->disconnectFromServer();
+                            }
                         } else {
                             handleCommand(socket, QByteArray());
                         }
@@ -293,20 +300,34 @@ void SingleInstance::handleCommand(QLocalSocket *socket, const QByteArray &line)
     }
     response += '\n';
 
-    socket->write(response);
-    socket->flush();
-    socket->disconnectFromServer();
+    QPointer<QLocalSocket> safeSock(socket);
+    if (safeSock) {
+        safeSock->write(response);
+    }
+    if (safeSock) {
+        safeSock->flush();
+    }
+    if (safeSock) {
+        safeSock->disconnectFromServer();
+    }
 }
 
 void SingleInstance::handleJsonLine(QLocalSocket *socket, const QByteArray &line)
 {
+    QPointer<QLocalSocket> safeSock(socket);
     Ipc::IpcRequest request;
     QString parseError;
     if (!Ipc::decodeIpcRequest(line, &request, &parseError)) {
-        socket->write(Ipc::encodeIpcReply(
-            0, false, static_cast<int>(Ipc::ExitCode::Usage), {}, {}, parseError));
-        socket->flush();
-        socket->disconnectFromServer();
+        if (safeSock) {
+            safeSock->write(Ipc::encodeIpcReply(
+                0, false, static_cast<int>(Ipc::ExitCode::Usage), {}, {}, parseError));
+        }
+        if (safeSock) {
+            safeSock->flush();
+        }
+        if (safeSock) {
+            safeSock->disconnectFromServer();
+        }
         return;
     }
 
@@ -316,27 +337,41 @@ void SingleInstance::handleJsonLine(QLocalSocket *socket, const QByteArray &line
         // owner receives subsequent lines cleanly without double handling.
         const bool isStream = m_streamHandler(socket, request, &streamError);
         if (isStream) {
-            socket->disconnect(this, nullptr, nullptr, nullptr);
+            if (safeSock) {
+                safeSock->disconnect(this, nullptr, nullptr, nullptr);
+            }
             // Active-client slot stays held until the streaming socket closes or
             // is destroyed (tracked by the socket-context releaseSlot handler).
             return;
         }
         if (!streamError.isEmpty()) {
-            socket->write(Ipc::encodeIpcReply(
-                request.id, false, static_cast<int>(Ipc::ExitCode::Error), {}, {},
-                Ipc::sanitizeLineText(streamError, 512)));
-            socket->flush();
-            socket->disconnectFromServer();
+            if (safeSock) {
+                safeSock->write(Ipc::encodeIpcReply(
+                    request.id, false, static_cast<int>(Ipc::ExitCode::Error), {}, {},
+                    Ipc::sanitizeLineText(streamError, 512)));
+            }
+            if (safeSock) {
+                safeSock->flush();
+            }
+            if (safeSock) {
+                safeSock->disconnectFromServer();
+            }
             return;
         }
     }
 
     if (!m_jsonHandler) {
-        socket->write(Ipc::encodeIpcReply(
-            request.id, false, static_cast<int>(Ipc::ExitCode::Unavailable), {}, {},
-            QStringLiteral("The notifier is still starting.")));
-        socket->flush();
-        socket->disconnectFromServer();
+        if (safeSock) {
+            safeSock->write(Ipc::encodeIpcReply(
+                request.id, false, static_cast<int>(Ipc::ExitCode::Unavailable), {}, {},
+                QStringLiteral("The notifier is still starting.")));
+        }
+        if (safeSock) {
+            safeSock->flush();
+        }
+        if (safeSock) {
+            safeSock->disconnectFromServer();
+        }
         return;
     }
 
@@ -361,13 +396,19 @@ void SingleInstance::handleJsonLine(QLocalSocket *socket, const QByteArray &line
         || request.cmd == QStringLiteral("oauth.status");
     const int maxBytes = largeReadCmd ? Ipc::kMaxCliStatusResponseBytes
                                       : Ipc::kMaxCliResponseBytes;
-    if (reply.size() > maxBytes) {
-        socket->write(Ipc::encodeIpcReply(
-            request.id, false, static_cast<int>(Ipc::ExitCode::Error), {}, {},
-            QStringLiteral("The daemon response exceeded the size limit.")));
-    } else {
-        socket->write(reply);
+    if (safeSock) {
+        if (reply.size() > maxBytes) {
+            safeSock->write(Ipc::encodeIpcReply(
+                request.id, false, static_cast<int>(Ipc::ExitCode::Error), {}, {},
+                QStringLiteral("The daemon response exceeded the size limit.")));
+        } else {
+            safeSock->write(reply);
+        }
     }
-    socket->flush();
-    socket->disconnectFromServer();
+    if (safeSock) {
+        safeSock->flush();
+    }
+    if (safeSock) {
+        safeSock->disconnectFromServer();
+    }
 }

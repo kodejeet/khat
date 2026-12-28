@@ -291,7 +291,7 @@ void DaemonCommandRouter::sendAuthStreamEvent(const QString &event, const QJsonO
 void DaemonCommandRouter::finishAuthStream(bool ok, int code, const QJsonObject &data,
                                            const QString &message, const QString &error)
 {
-    QLocalSocket *socket = m_authSocket.data();
+    QPointer<QLocalSocket> socket = m_authSocket;
     const qint64 id = m_authStreamId;
     m_authSocket.clear();
     m_authStreamId = 0;
@@ -303,8 +303,12 @@ void DaemonCommandRouter::finishAuthStream(bool ok, int code, const QJsonObject 
         socket->write(Ipc::encodeIpcReply(
             id, ok, code, data, Ipc::sanitizeLineText(message, 1024),
             Ipc::sanitizeLineText(error, 1024)));
-        socket->flush();
-        socket->disconnectFromServer();
+        if (socket) {
+            socket->flush();
+        }
+        if (socket) {
+            socket->disconnectFromServer();
+        }
     }
 }
 
@@ -407,12 +411,19 @@ bool DaemonCommandRouter::handleStreamRequest(QLocalSocket *socket,
             return false; // handled as one-shot in handleJsonRequest
         }
         if (m_controller->isAuthorizing()) {
-            socket->write(Ipc::encodeIpcReply(
-                request.id, false, static_cast<int>(Ipc::ExitCode::Busy), {}, {},
-                QStringLiteral("A Google authorization is already in progress.")));
-            socket->flush();
-            QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
-            socket->disconnectFromServer();
+            QPointer<QLocalSocket> safeSock(socket);
+            if (safeSock) {
+                safeSock->write(Ipc::encodeIpcReply(
+                    request.id, false, static_cast<int>(Ipc::ExitCode::Busy), {}, {},
+                    QStringLiteral("A Google authorization is already in progress.")));
+            }
+            if (safeSock) {
+                safeSock->flush();
+            }
+            if (safeSock) {
+                QObject::connect(safeSock, &QLocalSocket::disconnected, safeSock, &QObject::deleteLater);
+                safeSock->disconnectFromServer();
+            }
             return true;
         }
 
