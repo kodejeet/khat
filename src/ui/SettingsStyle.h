@@ -29,7 +29,7 @@ inline constexpr QRgb danger = 0xe19182;
 struct SurfaceSpec {
     QColor top;
     QColor bottom;
-    QColor outerBorder;
+    QColor outerBorder = Qt::transparent;
     int topHighlightAlpha = 20;
     int bottomShadeAlpha = 36;
     int shadowAlpha = 0;
@@ -54,7 +54,7 @@ void paintSurface(QPainter &painter, const QRectF &bounds, qreal radius, const S
 
 // Single-pass linear-light analytic circle SDF painter (avatars, status dots).
 void paintCircleSdf(QPainter &painter, const QRectF &bounds, const QColor &top,
-                    const QColor &bottom, const QColor &border = QColor(),
+                    const QColor &bottom, const QColor &border = Qt::transparent,
                     int topHighlightAlpha = 0, int shadowAlpha = 0);
 
 // Shared window-frame painter (used by both the main window and modal dialogs).

@@ -10,7 +10,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 OUT_DIR="$REPO_ROOT/dist"
-VERSION="0.1.32"
+VERSION="$(sed -n 's/^project(khat VERSION \([^ )]*\).*/\1/p' "$REPO_ROOT/CMakeLists.txt" | head -n 1)"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in

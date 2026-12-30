@@ -18,9 +18,6 @@ struct NotificationContent
     QString soundName;    // Optional freedesktop sound-name hint.
     quint64 receipt = 0; // Local correlation only. Never sent to D-Bus.
     int urgency = 1; // Freedesktop urgency: 0 low, 1 normal, 2 critical.
-    // When true on a critical notification, close it after a fixed timeout so
-    // it never stays pinned on screen (even when GNOME animations are disabled).
-    bool autoCloseCritical = false;
 };
 
 constexpr auto kPriorityNotificationAppName = "khat (Priority)";

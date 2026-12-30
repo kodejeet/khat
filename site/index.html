@@ -10,7 +10,7 @@
   <meta name="theme-color" content="#161514">
   <meta property="og:title" content="khat — Gmail notifications for GNOME">
   <meta property="og:description" content="Get Gmail alerts on your desktop without keeping a browser tab open.">
-  <meta property="og:image" content="https://kodejeet.github.io/khat/assets/screenshots/khat-settings-accounts.png?v=modular-1">
+  <meta property="og:image" content="https://kodejeet.github.io/khat/assets/screenshots/khat-settings-accounts.png?v=0.1.5">
   <link rel="icon" type="image/png" href="assets/favicon.png">
   <link rel="stylesheet" href="style.css?v=5">
 </head>
@@ -38,8 +38,8 @@
   <main id="main">
     <section class="hero wrap" aria-labelledby="title">
       <div class="intro">
-        <a class="release" href="https://github.com/kodejeet/khat/releases/tag/v0.1.32">
-          <span>v0.1.32</span> Release notes
+        <a class="release" href="https://github.com/kodejeet/khat/releases/tag/v0.1.5">
+          <span>v0.1.5</span> Release notes
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg>
         </a>
         <h1 id="title">Gmail alerts<br>for <em>GNOME.</em></h1>
@@ -67,20 +67,20 @@
         <input class="sr-only" type="radio" name="preview" id="system">
         <label for="system"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h10m6 0h2"/><circle cx="9" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></svg>System</label>
         <div class="shots">
-          <a class="accounts" href="assets/screenshots/khat-settings-accounts.png?v=modular-1">
-            <img src="assets/screenshots/khat-settings-accounts.png?v=modular-1" alt="Accounts with per-inbox controls and a disabled inbox. Open full size." width="1880" height="1320" fetchpriority="high">
+          <a class="accounts" href="assets/screenshots/khat-settings-accounts.png?v=0.1.5">
+            <img src="assets/screenshots/khat-settings-accounts.png?v=0.1.5" alt="Accounts with per-inbox controls and a disabled inbox. Open full size." width="1880" height="1320" fetchpriority="high">
           </a>
-          <a class="notifications" href="assets/screenshots/khat-settings-notifications.png?v=modular-1">
-            <img src="assets/screenshots/khat-settings-notifications.png?v=modular-1" alt="Notifications with preview controls, a 30-minute interval and a test alert. Open full size." width="1880" height="1320">
+          <a class="notifications" href="assets/screenshots/khat-settings-notifications.png?v=0.1.5">
+            <img src="assets/screenshots/khat-settings-notifications.png?v=0.1.5" alt="Notifications with preview controls, a 30-minute interval and a test alert. Open full size." width="1880" height="1320">
           </a>
-          <a class="status" href="assets/screenshots/khat-settings-status.png?v=modular-1">
-            <img src="assets/screenshots/khat-settings-status.png?v=modular-1" alt="Status with per-account schedules and Pub/Sub health. Open full size." width="1880" height="1320">
+          <a class="status" href="assets/screenshots/khat-settings-status.png?v=0.1.5">
+            <img src="assets/screenshots/khat-settings-status.png?v=0.1.5" alt="Status with per-account schedules and Pub/Sub health. Open full size." width="1880" height="1320">
           </a>
-          <a class="system" href="assets/screenshots/khat-settings-system.png?v=modular-1">
-            <img src="assets/screenshots/khat-settings-system.png?v=modular-1" alt="System with background, login, pause and quit controls. Open full size." width="1880" height="1320">
+          <a class="system" href="assets/screenshots/khat-settings-system.png?v=0.1.5">
+            <img src="assets/screenshots/khat-settings-system.png?v=0.1.5" alt="System with background, login, pause and quit controls. Open full size." width="1880" height="1320">
           </a>
         </div>
-        <p class="preview-note">Modular preview · <a href="guide.html#accounts">Explore the controls</a></p>
+        <p class="preview-note">Settings · <a href="guide.html#accounts">Explore the controls</a></p>
       </fieldset>
     </section>
 
@@ -105,8 +105,8 @@
     <section id="install" class="setup wrap" aria-labelledby="installation">
       <div>
         <h2 id="installation">Install khat</h2>
-        <p>This command installs the latest stable release in your user account. The v0.1.32 release predates the modular preview shown above.</p>
-        <p>Want the new Settings pages? Use the <a href="https://github.com/kodejeet/khat/blob/feat/modular-frontends/docs/installation.md#3-install-for-the-current-user">modular branch installer</a> to choose GUI only, CLI only or both.</p>
+        <p>This command installs the latest stable release in your user account. Upgrading preserves your accounts and sync history.</p>
+        <p>Choose the CLI, the Settings window or both. See the <a href="https://github.com/kodejeet/khat/blob/main/docs/installation.md#3-install-for-the-current-user">installation guide</a> for profile options.</p>
         <p class="references"><a href="https://github.com/kodejeet/khat/blob/main/site/install">Review the script ↗</a>
           <a href="https://github.com/kodejeet/khat/blob/main/docs/installation.md">Installation docs ↗</a></p>
       </div>
@@ -140,7 +140,7 @@
         </details>
         <details>
           <summary>Can I close Settings and keep receiving mail?</summary>
-          <p>In the modular build, turn on <strong>System → Run in background</strong>. Use <strong>Start at login</strong> to launch the checker with your desktop. <a href="guide.html#system">See how the controls work</a>.</p>
+          <p>Turn on <strong>System → Run in background</strong>. Use <strong>Start at login</strong> to launch the checker with your desktop. <a href="guide.html#system">See how the controls work</a>.</p>
         </details>
         <details>
           <summary>What stays on my computer?</summary>

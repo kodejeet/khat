@@ -92,18 +92,30 @@ fi
 
 INSTALLED_SIZE="$(du -sk --apparent-size "$PKG_ROOT/usr" | awk '{print $1}')"
 
+# Keep the Debian epoch for future packages. Upstream 0.1.5 succeeds 0.1.32.
 mkdir -p "$PKG_ROOT/DEBIAN"
+# The Qt ABI floor depends on the build host. Prevent installing an
+# apparently compatible package that fails before main() on an older distro.
+mkdir -p "$TMPDIR_WORK/debian"
+touch "$TMPDIR_WORK/debian/control"
+binaries=("$PKG_ROOT/usr/bin/khat" "$PKG_ROOT/usr/bin/khat-settings")
+if [ -x "$PKG_ROOT/usr/libexec/khat/khatd" ]; then
+    binaries+=("$PKG_ROOT/usr/libexec/khat/khatd")
+fi
+deps="$(cd "$TMPDIR_WORK" && dpkg-shlibdeps -O "${binaries[@]}")"
+deps="${deps#shlibs:Depends=}"
+test -n "$deps"
 cat > "$PKG_ROOT/DEBIAN/control" <<EOF
 Package: khat
-Version: ${VERSION}
+Version: 1:${VERSION}
 Section: mail
 Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: khat contributors <https://github.com/kodejeet/khat/issues>
 Homepage: https://kodejeet.github.io/khat/
-Depends: libc6, libgcc-s1, libstdc++6, libqt6core6t64 | libqt6core6, libqt6gui6, libqt6widgets6, libqt6network6, libqt6sql6, libqt6sql6-sqlite, libqt6dbus6, xdg-utils
-Recommends: gnome-keyring | libsecret-tools, dbus-user-session
+Depends: ${deps}, libqt6sql6-sqlite, xdg-utils
+Recommends: qt6-wayland, gnome-keyring | libsecret-tools, dbus-user-session
 Description: Native Gmail inbox notifications for Linux GNOME
  khat sits quietly in the GNOME session with multi-account support,
  delivering native desktop notifications for new Gmail mail across every

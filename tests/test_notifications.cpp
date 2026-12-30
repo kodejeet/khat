@@ -149,7 +149,6 @@ void TestNotifications::contentFormatting()
                             "#inbox/abc-123_XYZ"));
     QCOMPARE(content.actionLabel, QStringLiteral("Open in Gmail"));
     QCOMPARE(content.urgency, 1);
-    QVERIFY(!content.autoCloseCritical);
     QVERIFY(content.desktopEntry.isEmpty());
     QVERIFY(content.soundName.isEmpty());
 
@@ -159,7 +158,6 @@ void TestNotifications::contentFormatting()
     QCOMPARE(priority.appName, QStringLiteral("khat (Priority)"));
     QCOMPARE(priority.desktopEntry, QStringLiteral("khat-priority"));
     QCOMPARE(priority.soundName, QStringLiteral("message-new-email"));
-    QVERIFY(priority.autoCloseCritical);
 
     const NotificationContent noPreview = buildNotificationContent(
         message, QStringLiteral("user@example.com"), false, false);
@@ -408,7 +406,6 @@ void TestNotifications::dispatcherDeduplicatesAndHonorsConfig()
     QCOMPARE(backend.sent.last().urgency, 2);
     QCOMPARE(backend.sent.last().desktopEntry, QStringLiteral("khat-priority"));
     QCOMPARE(backend.sent.last().soundName, QStringLiteral("message-new-email"));
-    QVERIFY(backend.sent.last().autoCloseCritical);
     QVERIFY(backend.sent.last().body.contains(QStringLiteral("visible preview")));
     QVERIFY(backend.sent.last().body.contains(QStringLiteral("Account: user@example.com")));
 

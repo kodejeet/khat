@@ -148,7 +148,7 @@ void RelayPush::setIdentityToken(const QString &idToken)
     m_idToken = idToken;
     m_sessionToken.clear();
     m_sessionExpiresAt = 0;
-    if (m_online && !m_idToken.isEmpty() && !m_token.isEmpty()) {
+    if (m_online && !m_token.isEmpty()) {
         cancel();
         m_backoff.reset();
         next();
@@ -184,7 +184,7 @@ void RelayPush::setStatus(const QString &status)
 
 void RelayPush::next()
 {
-    if (!m_online || !m_network || m_reply || m_token.isEmpty()) {
+    if (!m_online || !m_network || m_reply || m_watchReply || m_token.isEmpty()) {
         return;
     }
     if (!m_valid) {
@@ -200,10 +200,13 @@ void RelayPush::next()
         startSession();
         return;
     }
-    if (!m_watchTopic.isEmpty() && now >= m_renewAt && !m_watchReply) {
+    if (now >= m_renewAt) {
         startWatch();
         return;
     }
+    // Going offline or rotating credentials stops the renewal timer. A
+    // still-valid watch needs its original deadline restored on reconnect.
+    m_watchTimer.start(static_cast<int>(qMin(kDayMs, m_renewAt - now)));
     startStream();
 }
 
@@ -252,9 +255,14 @@ void RelayPush::startWatch()
         {QStringLiteral("labelIds"), QJsonArray{QStringLiteral("INBOX")}},
         {QStringLiteral("labelFilterBehavior"), QStringLiteral("include")},
     };
+    m_renewAt = 0;
     auto *reply = m_network->post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
     m_watchReply = reply;
     reply->setReadBufferSize(kMaxControlBytes + 1);
+    connect(reply, &QNetworkReply::readyRead, this, [reply] {
+        if (reply->bytesAvailable() > kMaxControlBytes)
+            reply->abort();
+    });
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         m_watchReply = nullptr;
         reply->deleteLater();
@@ -380,6 +388,9 @@ void RelayPush::consumeSseBlock(const QByteArray &block)
 
 void RelayPush::retry(int httpStatus, int retryAfter, const QString &reason)
 {
+    // A failed renewal can leave a live stream. Its keepalives must not
+    // restore health or prevent the retry timer from registering a new watch.
+    cancel();
     if (m_backoff.failureCount() == 0) {
         qWarning() << "Push relay unavailable. Polling continues. HTTP" << httpStatus << reason;
     }
@@ -413,13 +424,21 @@ void RelayPush::handleReplyFinished(Operation op, QNetworkReply *reply)
             retry(status, 0, QStringLiteral("invalid session"));
             return;
         }
-        m_sessionToken = session;
-        const qint64 expiresInSec = parseInt(root.value(QStringLiteral("expiresIn")));
-        m_sessionExpiresAt = expiresInSec > 0 ? now + expiresInSec * 1000 : now + 3600 * 1000;
-        const QString topic = root.value(QStringLiteral("watchTopic")).toString().trimmed();
-        if (m_watchTopic.isEmpty() && isValidPubSubTopic(topic)) {
+        if (m_watchTopic.isEmpty()) {
+            const QString topic = root.value(QStringLiteral("watchTopic")).toString().trimmed();
+            if (!isValidPubSubTopic(topic)) {
+                retry(status, 60, QStringLiteral("invalid watch topic"));
+                return;
+            }
             m_watchTopic = topic;
         }
+        const qint64 expiresInSec = parseInt(root.value(QStringLiteral("expiresIn")));
+        if (expiresInSec > 0 && expiresInSec <= 60) {
+            retry(status, 60, QStringLiteral("session expires too soon"));
+            return;
+        }
+        m_sessionToken = session;
+        m_sessionExpiresAt = now + (expiresInSec > 0 ? qMin<qint64>(expiresInSec, 86400) : 3600) * 1000;
         m_backoff.reset();
         next();
         return;

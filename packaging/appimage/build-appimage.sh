@@ -108,8 +108,31 @@ if [ -z "$QMAKE6" ]; then
     exit 1
 fi
 
+# Keep the bundled daemon next to qt.conf so it resolves the same Qt and
+# SQLite/TLS plugins as the frontends. DaemonLauncher supports both layouts.
+if [ -x "$APPDIR/usr/libexec/khat/khatd" ]; then
+    mv "$APPDIR/usr/libexec/khat/khatd" "$APPDIR/usr/bin/khatd"
+fi
+if [ -f "$APPDIR/usr/share/applications/khat-priority.desktop" ]; then
+    sed -i 's|/usr/bin/||g' "$APPDIR/usr/share/applications/khat-priority.desktop"
+fi
+
+# linuxdeploy-plugin-qt may select only xcb on a headless build host.
+# Stage the native platform plugins before dependency scanning.
+QT_PLUGINS="$("$QMAKE6" -query QT_INSTALL_PLUGINS)"
+PLUGIN_DEPS=()
+for plugin in platforms/libqwayland.so platforms/libqoffscreen.so \
+        wayland-shell-integration/libxdg-shell.so \
+        wayland-graphics-integration-client/libqt-plugin-wayland-egl.so \
+        wayland-decoration-client/libadwaita.so wayland-decoration-client/libbradient.so; do
+    if [ -f "$QT_PLUGINS/$plugin" ]; then
+        install -Dm755 "$QT_PLUGINS/$plugin" "$APPDIR/usr/plugins/$plugin"
+        PLUGIN_DEPS+=(--deploy-deps-only "$APPDIR/usr/plugins/$plugin")
+    fi
+done
+
 EXTRA_EXES=()
-for bin_path in "$APPDIR/usr/bin/khat" "$APPDIR/usr/bin/khat-settings" "$APPDIR/usr/libexec/khat/khatd"; do
+for bin_path in "$APPDIR/usr/bin/khat" "$APPDIR/usr/bin/khat-settings" "$APPDIR/usr/bin/khatd"; do
     if [ -x "$bin_path" ] && [ "$bin_path" != "$MAIN_EXE" ]; then
         EXTRA_EXES+=(--executable "$bin_path")
     fi
@@ -124,12 +147,12 @@ env \
     QMAKE="$QMAKE6" \
     APPIMAGE_EXTRACT_AND_RUN=1 \
     NO_STRIP=1 \
-    EXTRA_QT_PLUGINS="sqldrivers;wayland-shell-integration;wayland-decoration-client;wayland-graphics-integration-client;tls" \
     OUTPUT="$OUT_FILE" \
     "$TOOLS_DIR/linuxdeploy-x86_64.AppImage" --appimage-extract-and-run \
         --appdir "$APPDIR" \
         --executable "$MAIN_EXE" \
         "${EXTRA_EXES[@]}" \
+        "${PLUGIN_DEPS[@]}" \
         --desktop-file "$DESKTOP_FILE" \
         --icon-file "$APPDIR/usr/share/icons/hicolor/256x256/apps/khat.png" \
         --plugin qt \

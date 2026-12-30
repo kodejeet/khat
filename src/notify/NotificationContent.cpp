@@ -200,7 +200,6 @@ void applyPriorityAlertMetadata(NotificationContent *content)
     content->appName = QString::fromLatin1(kPriorityNotificationAppName);
     content->desktopEntry = QString::fromLatin1(kPriorityNotificationDesktopEntry);
     content->soundName = QString::fromLatin1(kPriorityNotificationSoundName);
-    content->autoCloseCritical = true;
 }
 
 NotificationContent buildNotificationContent(const MessageSummary &message,

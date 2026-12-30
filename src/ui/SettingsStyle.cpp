@@ -155,6 +155,8 @@ QImage renderSurfaceSdf(int bw, int bh, float radiusPx, qreal dpr, int pad, cons
     const int totalW = bw + pad * 2;
     const int totalH = bh + pad * 2;
     QImage img(totalW, totalH, QImage::Format_ARGB32_Premultiplied);
+    if (img.isNull())
+        return {};
     img.setDevicePixelRatio(dpr);
 
     const float hx = static_cast<float>(bw) * 0.5f;
@@ -286,7 +288,7 @@ struct SurfaceCacheKey
     int botLo;
     int shadow;
     int focusWMilli;
-    quint8 flags;
+    quint32 flags;
 };
 
 QColor neutralFocus(int alpha = 108)
@@ -426,12 +428,16 @@ void paintSurface(QPainter &painter, const QRectF &rawBounds, qreal radius, cons
     keyData.flags = (spec.recessed ? 1 : 0) | (spec.focusRing ? 2 : 0);
     const QByteArray key(reinterpret_cast<const char *>(&keyData), sizeof(keyData));
 
-    QImage *cached = surfaceCache().object(key);
+    QImage rendered;
+    const QImage *cached = surfaceCache().object(key);
     if (!cached) {
-        auto *rendered = new QImage(renderSurfaceSdf(bw, bh, radiusPx, dpr, pad, spec));
-        const int cost = qMax(1, static_cast<int>(rendered->sizeInBytes()));
-        surfaceCache().insert(key, rendered, cost);
-        cached = rendered;
+        rendered = renderSurfaceSdf(bw, bh, radiusPx, dpr, pad, spec);
+        // A rejected insert deletes its object. Draw from the local, implicitly
+        // shared image even when a large surface cannot fit in the cache.
+        const auto cost = rendered.sizeInBytes();
+        if (cost > 0 && cost <= surfaceCache().maxCost())
+            surfaceCache().insert(key, new QImage(rendered), cost);
+        cached = &rendered;
     }
 
     painter.save();
@@ -1205,9 +1211,8 @@ void Switch::paintEvent(QPaintEvent *)
         const QColor baseBot = m_hovered ? QColor(0x6b8245) : QColor(0x60763d);
         trackSpec.top = down ? baseBot.darker(108) : baseTop;
         trackSpec.bottom = baseBot;
-        trackSpec.outerBorder = QColor(12, 16, 8, 134);
-        trackSpec.topHighlightAlpha = 14;
-        trackSpec.bottomShadeAlpha = 50;
+        trackSpec.topHighlightAlpha = 12;
+        trackSpec.bottomShadeAlpha = 24;
     } else {
         trackSpec.top = m_hovered ? QColor(0x363430) : QColor(0x302e2a);
         trackSpec.bottom = m_hovered ? QColor(0x2f2d29) : QColor(0x292724);
@@ -1219,7 +1224,8 @@ void Switch::paintEvent(QPaintEvent *)
     paintSurface(painter, track, trackR, trackSpec);
 
     // Smooth porcelain-like circular thumb rendered via linear-light analytic SDF.
-    const qreal pad = 2.0;
+    // Round the inset once so both ends have equal device-pixel padding.
+    const qreal pad = snapPx(2.0, dpr);
     const qreal thumbH = track.height() - pad * 2.0;
     const qreal thumbW = down ? thumbH + 3.0 : thumbH;
     const qreal thumbX = checked ? (track.right() - pad - thumbW) : (track.left() + pad);
@@ -1227,21 +1233,22 @@ void Switch::paintEvent(QPaintEvent *)
     const qreal thumbR = thumbH * 0.5;
 
     SurfaceSpec thumbSpec;
+    thumbSpec.bottomShadeAlpha = 12;
     if (!enabled) {
         thumbSpec.top = QColor(0x7c7870);
         thumbSpec.bottom = QColor(0x6e6a63);
         thumbSpec.topHighlightAlpha = 32;
         thumbSpec.shadowAlpha = 18;
     } else if (checked) {
-        thumbSpec.top = QColor(0xf6f3ed);
-        thumbSpec.bottom = QColor(0xe4e0d8);
-        thumbSpec.topHighlightAlpha = 130;
-        thumbSpec.shadowAlpha = 52;
+        thumbSpec.top = QColor(0xffffff);
+        thumbSpec.bottom = QColor(0xf4f3ef);
+        thumbSpec.topHighlightAlpha = 56;
+        thumbSpec.shadowAlpha = 26;
     } else {
         thumbSpec.top = QColor(m_hovered ? 0xc2bdb4 : 0xada89f);
         thumbSpec.bottom = QColor(m_hovered ? 0xaba69d : 0x99948c);
         thumbSpec.topHighlightAlpha = 64;
-        thumbSpec.shadowAlpha = 48;
+        thumbSpec.shadowAlpha = 24;
     }
     paintSurface(painter, thumb, thumbR, thumbSpec);
 }

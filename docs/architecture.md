@@ -8,7 +8,7 @@ use, quota, troubleshooting) and [notifications-and-dnd.md](notifications-and-dn
 ```
                     ┌──────────────────────── GNOME session ────────────────────────┐
                     │                                                              │
-  config.json ──▶   │  main.cpp ─▶ AppController ─┬─▶ SyncScheduler ─▶ SyncService  │
+  config.json ──▶   │  daemon_main.cpp ─▶ AppController ─┬─▶ SyncScheduler ─▶ SyncService  │
   oauth-client.json?│        │                    │            │            │      │
                     │        ├─▶ OAuthManager ◀───┼────────────┘ (token)    │      │
                     │        │        │           │                        ▼      │
@@ -280,8 +280,8 @@ network reply and discards its temporary candidate IDs.
      `mail.google.com/mail/?authuser=<account>#inbox/<id>`.
 4. `NotificationService` hands it to the `NotificationBackend`; the production
    backend talks to `org.freedesktop.Notifications` (hints: default timeout,
-   "Open in Gmail" action, normal urgency — deliberately not critical, so DND
-   is respected). Only a valid notification ID marks delivery. Definite
+   "Open in Gmail" action, normal urgency by default and critical urgency
+   for opt-in priority alerts). Khat leaves drawer retention to the desktop. Only a valid notification ID marks delivery. Definite
    local failures can trigger two in-memory retries. Ambiguous timeouts
    remain unconfirmed. A desktop service restart clears click mappings.
 

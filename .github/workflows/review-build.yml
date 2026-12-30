@@ -61,7 +61,7 @@ jobs:
         if: matrix.profile == 'both'
         run: |
           for scale in 1.25 1.5 1.75 2; do
-            QT_SCALE_FACTOR="$scale" ./build/tests/test-settings-window darkNavigationAndControls renderSettings
+            QT_SCALE_FACTOR="$scale" ./build/tests/test-settings-window switchThumbHasNoBlackRing darkNavigationAndControls renderSettings
           done
       - name: Render Settings with sample accounts
         if: matrix.profile == 'both'

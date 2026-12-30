@@ -107,6 +107,7 @@ private slots:
     void independentPollingAndPubSubToggles();
     void perAccountBackoffDoesNotSuppressOtherAccountsPush();
     void relayPushStreamsHintsAndNeverLeaksGmailToken();
+    void relayRejectsMissingWatchTopic();
 };
 
 void TestGmailPush::configIsOptionalAndRequiresDedicatedResources()
@@ -1090,6 +1091,26 @@ void TestGmailPush::perAccountBackoffDoesNotSuppressOtherAccountsPush()
     app.shutdown();
 }
 
+void TestGmailPush::relayRejectsMissingWatchTopic()
+{
+    FakeGmailServer relay;
+    QVERIFY(relay.listen(QHostAddress::LocalHost, 0));
+    relay.handler = [](const QUrl &, const QByteArray &) -> FakeGmailServer::Response {
+        return {200, R"({"sessionToken":"fake","expiresIn":3600})"};
+    };
+    QNetworkAccessManager network;
+    const QString base = QStringLiteral("http://127.0.0.1:%1").arg(relay.serverPort());
+    RelayPush listener(&network, email, base, {}, QUrl(base));
+    QSignalSpy health(&listener, &PushListener::healthChanged);
+    listener.setToken(QStringLiteral("fake-access"));
+    listener.setIdentityToken(QStringLiteral("fake-identity"));
+    listener.setOnline(true);
+    QTRY_VERIFY_WITH_TIMEOUT(listener.status().startsWith("Retrying relay"), 3000);
+    QCOMPARE(relay.requests.size(), 1);
+    QCOMPARE(health.count(), 0);
+    QVERIFY(!listener.isHealthy());
+}
+
 void TestGmailPush::relayPushStreamsHintsAndNeverLeaksGmailToken()
 {
     QTcpServer relay;
@@ -1161,6 +1182,15 @@ void TestGmailPush::relayPushStreamsHintsAndNeverLeaksGmailToken()
     streamClient->flush();
     QTRY_COMPARE_WITH_TIMEOUT(changed.count(), 1, 3000);
     QCOMPARE(changed.first().first().toLongLong(), 901);
+
+    // Losing the identity must retire the old stream, even if it is still open.
+    listener.setIdentityToken({});
+    QVERIFY(!listener.isHealthy());
+    streamClient = nullptr;
+    listener.setIdentityToken(QStringLiteral("new-identity"));
+    QTRY_VERIFY_WITH_TIMEOUT(listener.isHealthy() && streamClient, 4000);
+    QVERIFY(sessionBody.contains("new-identity"));
+    QCOMPARE(watchCount, 1);
 
     // Dropping the relay stream marks listener unhealthy for polling fallback.
     streamClient->disconnectFromHost();

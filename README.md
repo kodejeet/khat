@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kodejeet/khat/releases"><img src="https://img.shields.io/github/v/release/kodejeet/khat" alt="Release: v0.1.32"></a>
+  <a href="https://github.com/kodejeet/khat/releases"><img src="https://img.shields.io/github/v/release/kodejeet/khat" alt="Release: v0.1.5"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/platform-Linux%20GNOME-blue.svg" alt="Platform: Linux GNOME">
   <img src="https://img.shields.io/badge/Qt-6.5%2B-41CD52.svg" alt="Qt 6.5 or newer">
@@ -65,14 +65,17 @@
 - **Multi-account** — connect multiple Gmail accounts in one place; each
   notification shows sender, subject, and a short preview, and clicking opens
   that exact message in Gmail
+- **Notification history** — open the GNOME drawer with **Super+V**.
+  Optional **Priority alerts** can bypass Do Not Disturb and may stay on
+  screen until you interact with them.
 - **System-aware** — single-instance socket interface, suspend/resume handling,
   systemd user service autostart, and a small settings window
 
 ## Install
 
-The website installer follows the latest stable release. The modular Settings
-pages and CLI commands shown here require the modular build. The older
-v0.1.32 release predates the profile selector.
+The installer follows the latest stable release. Version 0.1.5 follows
+0.1.32 and includes the profile selector, CLI and Settings shown here.
+Existing users can rerun the installer to upgrade.
 
 ```sh
 curl -fsSL https://kodejeet.github.io/khat/install | bash
@@ -80,12 +83,6 @@ curl -fsSL https://kodejeet.github.io/khat/install | bash
 
 <details>
 <summary><b>VERIFY BEFORE INSTALLING</b></summary>
-
-```sh
-curl -fsSL https://kodejeet.github.io/khat/install | bashka
-```
-
-**OR**
 
 Download the script and inspect it yourself before running it (run both blocks
 in the same shell):
@@ -105,7 +102,7 @@ rm "$script"
 
 </details>
 
-To try the modular build, run one installer command from this checkout.
+To select a profile from a source checkout, run one of these commands.
 
 ```sh
 ./install.sh --cli      # lightweight CLI only (no QtGui/QtWidgets required)
@@ -135,7 +132,7 @@ Public website and policies: <https://kodejeet.github.io/khat/>.
   brew install khat
   ```
 
-  Installs the latest stable release (`v0.1.32`) from
+  Installs the version packaged in
   [`kodejeet/homebrew-tap`](https://github.com/kodejeet/homebrew-tap) and
   prints commands to link the desktop entry, systemd user unit, and icons.
   Pass `--HEAD` to track `main`.
@@ -146,7 +143,7 @@ Public website and policies: <https://kodejeet.github.io/khat/>.
 - Git checkout alternative:
 
   ```sh
-  git clone --branch feat/modular-frontends https://github.com/kodejeet/khat.git
+  git clone https://github.com/kodejeet/khat.git
   cd khat
   ./install.sh
   ```
@@ -206,7 +203,7 @@ khat status [--json]            # show daemon, sync, and account status (read-on
 khat check [--account ID|EMAIL] # trigger immediate Gmail check
 khat account list|add|remove|reauthorize|enable|disable|rename|pubsub ...
 khat pubsub status|pause|resume|mode|project|relay
-khat notify show|enable|disable|preview|updates|interval|test
+khat notify show|enable|disable|preview|updates|priority|interval|test
 khat config show|get|set|validate|path
 khat oauth status               # read-only OAuth client & grant diagnostics
 khat service status|start|stop|restart|pause|resume|background|autostart|logs
@@ -249,7 +246,7 @@ See `man khat` for full CLI documentation.
 - [Resource use, API cost, and troubleshooting](docs/operations.md) — request
   and quota estimates, memory/disk use, diagnostics, suspend/logout/DND notes
 - [Notifications and Do Not Disturb](docs/notifications-and-dnd.md) — delivery,
-  click behavior, and the GNOME DND limitation
+  drawer history, and opt-in Priority alerts
 
 ## Security and Privacy
 

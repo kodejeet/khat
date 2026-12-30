@@ -100,7 +100,7 @@ cache refresh, and enabling the systemd user service):
 ./install.sh --no-systemd          # skip enabling/starting khat.service
 ./install.sh --prefix="$HOME/.local"
 ./install.sh --non-interactive
-curl -fsSL https://kodejeet.github.io/khat/install | bash -s -- --version=v0.1.32
+curl -fsSL https://kodejeet.github.io/khat/install | bash -s -- --version=v0.1.5
 curl -fsSL https://kodejeet.github.io/khat/install | bash
 ```
 
@@ -119,7 +119,7 @@ before retrying.
 When run through `curl`, the installer downloads the latest published release
 source archive from GitHub, verifies it extracted a khat source tree, builds it
 for the current user, and cleans up its temporary directory. Use
-`KHAT_VERSION=v0.1.32` (or `--version=`) to select a specific tag or branch,
+`KHAT_VERSION=v0.1.5` (or `--version=`) to select a specific tag or branch,
 and `KHAT_PROFILE=cli|gui|both` to preselect a profile. Older releases that
 predate modular frontends (such as `v0.1.32`) automatically build with the
 legacy configuration.

@@ -1,12 +1,12 @@
 # Notifications and GNOME Do Not Disturb
 
-Verified on Ubuntu 26.04.1 LTS with GNOME Shell 50.1 on 2026-10-26.
+Verified on Ubuntu 26.04.1 LTS with GNOME Shell 50.1 on 2026-12-30.
 
 ## Delivery and click behavior
 
 - Delivery uses the freedesktop.org `org.freedesktop.Notifications` session-bus
   interface through QtDBus. No browser is started when a message arrives.
-- The notification app name, desktop-entry hint, and icon name are all `khat`.
+- For standard alerts the app name, desktop-entry hint, and icon name are all `khat`.
 - Each notification shows the sender (display name when the `From` header has
   one), the subject, an optional Gmail snippet, and the account email only when
   more than one account exists.
@@ -20,15 +20,14 @@ Verified on Ubuntu 26.04.1 LTS with GNOME Shell 50.1 on 2026-10-26.
 - Users can explicitly opt in to **Priority alerts** (`notifications.priority_alerts`,
   off by default, via **Settings → Notifications → Priority alerts** or
   `khat notify priority on`). Priority alerts send Freedesktop critical urgency
-  (`2`) with `desktop-entry: khat-priority` and `sound-name: message-new-email`,
-  then calls `CloseNotification(id)` after 5 seconds so the banner always
-  dismisses even when GNOME animations are disabled (`enable-animations = false`),
-  the screen is idle, or the pointer moves over it. Calling `CloseNotification`
-  also removes the notification from the message tray after 5 seconds.
-  (An earlier `replaces_id` urgency-downgrade approach was dropped because with
-  `enable-animations = false`, GNOME Shell 50.1 invokes the show `onComplete`
-  callback synchronously while `urgency` is still `CRITICAL`, so no auto-hide
-  timer ever starts.)
+  (`2`) with `desktop-entry: khat-priority` and `sound-name: message-new-email`.
+- **Missed an alert?** Open the GNOME notification list with **Super+V**.
+  Khat leaves both normal and priority alerts in the desktop's hands.
+  It never sends a timed `CloseNotification`, which also removes the drawer
+  entry. GNOME may keep critical banners on screen until you interact with
+  them. For normal banner timing, turn off Priority alerts. The desktop
+  controls history limits and dismissal. Quick access to Gmail from an
+  existing alert requires the original daemon session to still be running.
 - The notification supplies the `default` action "Open in Gmail". Clicking the
   notification or the action emits `ActionInvoked`; the app opens
   `https://mail.google.com/mail/?authuser=<account>#inbox/<message-id>`.
@@ -86,9 +85,8 @@ get showBanners() {
 It also suppresses banners when the session presence is busy unless the
 notification has critical urgency. Therefore a per-application `show-banners`
 setting cannot override global DND/banner suppression: both must be true.
-`enable` can remove a source entirely, but cannot bypass DND. Critical urgency
-is the only documented banner bypass, and this application intentionally does
-not use it.
+`enable` can remove a source entirely, but cannot bypass DND. Khat requests critical urgency
+only when the user opts in.
 
 **Conclusion:** there is no supported per-application DND bypass for standard
 normal-urgency freedesktop notifications on GNOME Shell 50.1. Global DND is
@@ -116,8 +114,7 @@ above.
   handling, and dispatcher/sync integration.
 - `test-freedesktop-notification` runs under `dbus-run-session` with a fake
   `org.freedesktop.Notifications` service. It verifies the real QtDBus call
-  arguments (normal urgency, actions, body), click activation, and graceful
-  failure when no notification server exists. The test disables D-Bus service
-  auto-start so it cannot launch a real notification daemon.
-- No test changes GSettings/dconf, enables DND bypass, or marks notifications
-  critical.
+  arguments for both urgency levels, late activation after the former
+  five-second deadline, user dismissal, and missing-server failures.
+- The tests use a private bus and synthetic notifications. They leave the
+  user's desktop preferences unchanged.

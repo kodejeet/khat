@@ -5,10 +5,7 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QStringList>
-#include <QTimer>
 #include <QVariantMap>
-
-#include <utility>
 
 namespace {
 constexpr int kCallTimeoutMs = 5000;
@@ -34,6 +31,8 @@ QDBusMessage buildNotifyMessage(const QString &serviceName, const QString &objec
         hints.insert(QStringLiteral("sound-name"), soundName);
     }
 
+    // Leave banner lifetime and history to the desktop. Closing the D-Bus
+    // notification also deletes its drawer entry and its click action.
     message << appName << replacesId << QStringLiteral("khat")
             << summary << body << actions << hints << kDefaultTimeoutMs;
     message.setAutoStartService(autoStart);
@@ -57,11 +56,6 @@ FreedesktopNotificationBackend::FreedesktopNotificationBackend(
 
 FreedesktopNotificationBackend::~FreedesktopNotificationBackend() = default;
 
-void FreedesktopNotificationBackend::setCriticalAutoCloseMs(int delayMs)
-{
-    m_criticalAutoCloseMs = qMax(0, delayMs);
-}
-
 void FreedesktopNotificationBackend::connectToServer()
 {
     if (!m_connection.isConnected()) {
@@ -75,7 +69,6 @@ void FreedesktopNotificationBackend::connectToServer()
                 if (!oldOwner.isEmpty()) {
                     ++m_generation;
                     m_urls.clear();
-                    clearAutoCloseTimers();
                 }
             });
     m_connection.connect(m_serviceName, m_objectPath, QString::fromLatin1(kInterface),
@@ -84,62 +77,6 @@ void FreedesktopNotificationBackend::connectToServer()
     m_connection.connect(m_serviceName, m_objectPath, QString::fromLatin1(kInterface),
                          QStringLiteral("NotificationClosed"), this,
                          SLOT(handleNotificationClosed(uint, uint)));
-}
-
-void FreedesktopNotificationBackend::clearAutoCloseTimers()
-{
-    const auto timers = std::exchange(m_autoCloseTimers, {});
-    for (const auto &timer : timers) {
-        if (timer) {
-            timer->stop();
-            timer->deleteLater();
-        }
-    }
-}
-
-void FreedesktopNotificationBackend::cancelAutoCloseTimer(uint id)
-{
-    auto timer = m_autoCloseTimers.take(id);
-    if (timer) {
-        timer->stop();
-        timer->deleteLater();
-    }
-}
-
-void FreedesktopNotificationBackend::closeNotification(uint id)
-{
-    if (!id || !m_connection.isConnected()) {
-        return;
-    }
-    QDBusMessage message = QDBusMessage::createMethodCall(
-        m_serviceName, m_objectPath, QString::fromLatin1(kInterface),
-        QStringLiteral("CloseNotification"));
-    message << id;
-    message.setAutoStartService(false);
-    m_connection.asyncCall(message, kCallTimeoutMs);
-}
-
-void FreedesktopNotificationBackend::scheduleAutoClose(uint id)
-{
-    cancelAutoCloseTimer(id);
-    auto *timer = new QTimer(this);
-    timer->setSingleShot(true);
-    timer->setInterval(m_criticalAutoCloseMs);
-    m_autoCloseTimers.insert(id, timer);
-
-    const quint64 generation = m_generation;
-    connect(timer, &QTimer::timeout, this, [this, timer, id, generation] {
-        if (m_autoCloseTimers.value(id) == timer) {
-            m_autoCloseTimers.remove(id);
-        }
-        timer->deleteLater();
-        if (generation != m_generation || !m_urls.contains(id)
-            || !m_connection.isConnected()) {
-            return;
-        }
-        closeNotification(id);
-    });
-    timer->start();
 }
 
 bool FreedesktopNotificationBackend::notify(const NotificationContent &content,
@@ -176,11 +113,10 @@ bool FreedesktopNotificationBackend::notify(const NotificationContent &content,
         actions, urgency, desktopEntry, content.soundName, m_autoStartService);
 
     const QString url = content.url;
-    const bool autoClose = content.autoCloseCritical && urgency == 2;
     auto *watcher =
         new QDBusPendingCallWatcher(m_connection.asyncCall(message, kCallTimeoutMs), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this,
-            [this, watcher, url, receipt = content.receipt, generation = m_generation, autoClose] {
+            [this, watcher, url, receipt = content.receipt, generation = m_generation] {
                 QDBusPendingReply<uint> reply(*watcher);
                 watcher->deleteLater();
                 if (generation != m_generation) {
@@ -205,9 +141,6 @@ bool FreedesktopNotificationBackend::notify(const NotificationContent &content,
                     return;
                 }
                 m_urls.insert(id, url);
-                if (autoClose) {
-                    scheduleAutoClose(id);
-                }
                 emit resolved(receipt, true, false);
                 emit notificationSent(id);
             });
@@ -220,7 +153,6 @@ void FreedesktopNotificationBackend::handleActionInvoked(uint id, const QString 
     if (action != QStringLiteral("default")) {
         return;
     }
-    cancelAutoCloseTimer(id);
     const QString url = m_urls.take(id);
     if (!url.isEmpty()) {
         emit activated(url);
@@ -229,6 +161,5 @@ void FreedesktopNotificationBackend::handleActionInvoked(uint id, const QString 
 
 void FreedesktopNotificationBackend::handleNotificationClosed(uint id, uint)
 {
-    cancelAutoCloseTimer(id);
     m_urls.remove(id);
 }

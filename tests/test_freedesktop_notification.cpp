@@ -78,8 +78,8 @@ private slots:
     void initTestCase();
     void missingServerFailsGracefully();
     void sendsNotificationAndOpensOnDefaultAction();
-    void sendsPriorityNotificationAndAutoCloses();
-    void priorityAutoCloseCancelledOnCloseOrActivate();
+    void priorityStaysAvailableInDrawer();
+    void dismissedAlertsCannotOpenStaleMail();
 };
 
 void TestFreedesktopNotification::initTestCase()
@@ -152,6 +152,7 @@ void TestFreedesktopNotification::sendsNotificationAndOpensOnDefaultAction()
     QCOMPARE(received.hints.value(QStringLiteral("desktop-entry")).toString(),
              QStringLiteral("khat"));
     QCOMPARE(received.timeout, -1);
+    QVERIFY(!received.hints.value(QStringLiteral("transient")).toBool());
 
     QTRY_COMPARE_WITH_TIMEOUT(sent.count(), 1, 5000);
     const uint id = sent.first().at(0).toUInt();
@@ -165,7 +166,7 @@ void TestFreedesktopNotification::sendsNotificationAndOpensOnDefaultAction()
     QVERIFY(bus.unregisterService(QString::fromLatin1(kService)));
 }
 
-void TestFreedesktopNotification::sendsPriorityNotificationAndAutoCloses()
+void TestFreedesktopNotification::priorityStaysAvailableInDrawer()
 {
     QDBusConnection bus = QDBusConnection::sessionBus();
     FakeNotificationServer server;
@@ -177,7 +178,6 @@ void TestFreedesktopNotification::sendsPriorityNotificationAndAutoCloses()
              qPrintable(bus.lastError().message()));
 
     FreedesktopNotificationBackend backend(bus, false);
-    backend.setCriticalAutoCloseMs(40);
     NotificationService service(&backend);
     QSignalSpy sent(&backend, &FreedesktopNotificationBackend::notificationSent);
     QSignalSpy resolved(&service, &NotificationService::resolved);
@@ -200,8 +200,20 @@ void TestFreedesktopNotification::sendsPriorityNotificationAndAutoCloses()
     QCOMPARE(first.hints.value(QStringLiteral("sound-name")).toString(),
              QStringLiteral("message-new-email"));
 
-    QTRY_COMPARE_WITH_TIMEOUT(server.closed.size(), 1, 5000);
-    QCOMPARE(server.closed.first(), 1u);
+    QCOMPARE(first.timeout, -1);
+    QVERIFY(!first.hints.value(QStringLiteral("transient")).toBool());
+    QTRY_COMPARE_WITH_TIMEOUT(sent.count(), 1, 5000);
+    // Wait past the former five-second CloseNotification deadline, then
+    // invoke the same notification as a user opening it from the drawer.
+    QUrl opened;
+    service.setUrlOpener([&opened](const QUrl &url) {
+        opened = url;
+        return true;
+    });
+    QTest::qWait(5500);
+    QVERIFY(server.closed.isEmpty());
+    emit server.ActionInvoked(sent.first().at(0).toUInt(), QStringLiteral("default"));
+    QTRY_COMPARE(opened, QUrl(content.url));
     QCOMPARE(server.received.size(), 1);
     QCOMPARE(sent.count(), 1);
     QCOMPARE(resolved.count(), 1);
@@ -211,7 +223,7 @@ void TestFreedesktopNotification::sendsPriorityNotificationAndAutoCloses()
     QVERIFY(bus.unregisterService(QString::fromLatin1(kService)));
 }
 
-void TestFreedesktopNotification::priorityAutoCloseCancelledOnCloseOrActivate()
+void TestFreedesktopNotification::dismissedAlertsCannotOpenStaleMail()
 {
     QDBusConnection bus = QDBusConnection::sessionBus();
     FakeNotificationServer server;
@@ -223,7 +235,6 @@ void TestFreedesktopNotification::priorityAutoCloseCancelledOnCloseOrActivate()
              qPrintable(bus.lastError().message()));
 
     FreedesktopNotificationBackend backend(bus, false);
-    backend.setCriticalAutoCloseMs(60);
     NotificationService service(&backend);
     QSignalSpy sent(&backend, &FreedesktopNotificationBackend::notificationSent);
     QUrl opened;
@@ -232,17 +243,19 @@ void TestFreedesktopNotification::priorityAutoCloseCancelledOnCloseOrActivate()
         return true;
     });
 
-    // 1. User closing before timeout cancels auto-close.
+    // Ignore an activation racing with a user dismissal.
     NotificationContent first = sampleContent();
     applyPriorityAlertMetadata(&first);
     QVERIFY(service.notify(first));
     QTRY_COMPARE_WITH_TIMEOUT(sent.count(), 1, 5000);
     emit server.NotificationClosed(sent.first().at(0).toUInt(), 2u);
-    QTest::qWait(120);
-    QVERIFY(server.closed.isEmpty());
+    emit server.ActionInvoked(sent.first().at(0).toUInt(), QStringLiteral("default"));
+    QTest::qWait(100);
+    QVERIFY(!opened.isValid());
 
-    // 2. Clicking the notification before timeout opens Gmail and cancels auto-close.
+    // A subsequent alert must still route to the right message.
     NotificationContent second = sampleContent();
+    second.url += QStringLiteral("-second");
     applyPriorityAlertMetadata(&second);
     QVERIFY(service.notify(second));
     QTRY_COMPARE_WITH_TIMEOUT(sent.count(), 2, 5000);

@@ -49,7 +49,7 @@ parts:
     override-build: |
       craftctl default
       ver="$(sed -n 's/^project(khat VERSION \([^ )]*\).*/\1/p' "$CRAFT_PART_SRC/CMakeLists.txt" | head -n 1)"
-      craftctl set version="${ver:-0.1.32}"
+      craftctl set version="${ver:-0.1.5}"
 
       # Launch Settings window on both legacy (v0.1.32) and modular builds.
       mkdir -p "$CRAFT_PART_INSTALL/usr/bin"

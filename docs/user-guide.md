@@ -1,6 +1,6 @@
 # khat user guide
 
-Connect a Gmail account, send a test alert and choose when khat checks for mail. The screenshots show the modular build with sample accounts. The older v0.1.32 release has different controls.
+Connect a Gmail account, send a test alert and choose when khat checks for mail. The screenshots use sample accounts.
 
 ## Open khat
 
@@ -36,6 +36,7 @@ For explicit per-account BYOK overrides, expand **Advanced / Custom BYOK Pub/Sub
 
 - Choose **Send test** to check desktop delivery without waiting for mail. This test works independently of Gmail sync.
 - Turn off **Message preview** to hide the snippet. The sender and subject can still appear.
+- Open the notification drawer with **Super+V**. **Priority alerts** can bypass Do Not Disturb and may stay on screen until you interact with them. Turn them off for normal banner timing.
 - Turn off **Updates category** to skip Gmail’s Updates tab. Promotions, Social, Forums, Spam and Trash are always excluded.
 - Set **Check interval** between 5 and 1,440 minutes. The default is 10 minutes. A healthy Pub/Sub listener uses inbox events with a daily safety check. Polling resumes automatically if the listener fails.
 
@@ -72,6 +73,7 @@ khat account list
 khat check --account studio@example.com
 khat notify test
 khat notify preview off
+khat notify priority on
 khat notify interval 30
 khat status --json
 khat service pause

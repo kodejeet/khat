@@ -27,11 +27,17 @@ modules:
       - -DCMAKE_BUILD_TYPE=Release
       - -DBUILD_TESTING=OFF
     sources:
-      - type: archive
-        url: https://github.com/kodejeet/khat/archive/refs/tags/v0.1.32.tar.gz
-        sha256: 45a88228078849da68b49df2de34be9a13d3abf1f41a0522d04011f7051cb81a
       - type: file
-        path: ../../data/io.github.kodejeet.khat.metainfo.xml
+        path: ../../CMakeLists.txt
+      - type: dir
+        path: ../../src
+        dest: src
+      - type: dir
+        path: ../../assets/icons
+        dest: assets/icons
+      - type: dir
+        path: ../../data
+        dest: data
     post-install:
       # Rename desktop entry and icons to match the reverse-DNS Flatpak app-id.
       - |
@@ -48,11 +54,14 @@ modules:
           fi
           sed -i 's|^Icon=khat$|Icon=io.github.kodejeet.khat|' "$desktop_dst"
         fi
+        if [ -f /app/share/applications/khat-priority.desktop ]; then
+          sed -i 's|/usr/bin/||g; s|^Icon=khat$|Icon=io.github.kodejeet.khat|' /app/share/applications/khat-priority.desktop
+        fi
         for icon in /app/share/icons/hicolor/*/apps/khat.png; do
           [ -f "$icon" ] || continue
           mv "$icon" "${icon%khat.png}io.github.kodejeet.khat.png"
         done
-        install -Dm644 ../io.github.kodejeet.khat.metainfo.xml \
+        install -Dm644 ../data/io.github.kodejeet.khat.metainfo.xml \
           /app/share/metainfo/io.github.kodejeet.khat.metainfo.xml
         # systemd user units are not used inside Flatpak sandboxes.
         rm -rf /app/share/systemd

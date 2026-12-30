@@ -112,19 +112,20 @@ void printStatus(const QJsonObject &status, bool running, bool json)
     }
 
     if (running) {
-        const bool paused = status.value(QStringLiteral("paused")).toBool();
+        const bool paused = status.value("pollingPaused").toBool(status.value("paused").toBool());
         const bool suspended = status.value(QStringLiteral("suspended")).toBool();
         const bool checking = status.value(QStringLiteral("checking")).toBool();
         const bool schedRunning = status.value(QStringLiteral("running")).toBool();
         QString state = QStringLiteral("idle");
-        if (paused) {
+        if (paused && (!status.contains("pollingPaused") || !schedRunning
+                       || status.value("pubsubPaused").toBool())) {
             state = QStringLiteral("paused");
         } else if (suspended) {
             state = QStringLiteral("suspended");
         } else if (checking) {
             state = QStringLiteral("checking");
         } else if (schedRunning) {
-            state = QStringLiteral("active");
+            state = paused ? QStringLiteral("push only") : QStringLiteral("active");
         }
         out << "Monitoring: " << state << '\n';
         out << "Connection: "

@@ -32,6 +32,7 @@ class TestSettingsWindow : public QObject
 
 private slots:
     void renderSettings();
+    void switchThumbHasNoBlackRing();
     void darkNavigationAndControls();
     void repeatedSnapshotsAndRejectedEdits();
     void accountListTransitions();
@@ -60,6 +61,32 @@ static void bindWindow(SettingsWindow &window, AppController &controller)
     QObject::connect(&controller, &AppController::settingsChanged, &window, [&] {
         QVERIFY(window.applySnapshot(controller.settingsSnapshot()));
     });
+}
+
+void TestSettingsWindow::switchThumbHasNoBlackRing()
+{
+    SettingsStyle::Switch toggle(QStringLiteral("Test switch"), nullptr);
+    toggle.resize(toggle.sizeHint());
+    for (bool checked : {false, true}) {
+        toggle.setChecked(checked);
+        const QImage image = toggle.grab().toImage();
+        const qreal scale = image.devicePixelRatio();
+        const int y = qRound(14 * scale);
+        const int inset = qRound(2 * scale);
+        const int diameter = qRound(20 * scale) - 2 * inset;
+        const int left = checked ? qRound(42 * scale) - inset - diameter
+                                 : qRound(4 * scale) + inset;
+        const int center = left + diameter / 2;
+        const QColor fill = image.pixelColor(center, y);
+        QVERIFY(fill.lightness() > (checked ? 220 : 125));
+        // Check the entire diameter, including the first and last pixels.
+        for (int x = left; x < left + diameter; ++x) {
+            const auto pixel = image.pixelColor(x, y);
+            QVERIFY2(pixel.lightness() >= fill.lightness() - 65,
+                     qPrintable(QStringLiteral("Unexpected dark rim at %1, %2: %3")
+                                    .arg(x).arg(y).arg(pixel.name())));
+        }
+    }
 }
 
 void TestSettingsWindow::darkNavigationAndControls()
@@ -624,11 +651,17 @@ void TestSettingsWindow::partialPatchesAndSystemControls()
     QVERIFY(window.applySnapshot(snapshot));
     QCOMPARE(pauseBtn->text(), QStringLiteral("Resume polling"));
     QCOMPARE(pubsubPauseBtn->text(), QStringLiteral("Pause Pub/Sub"));
+    // A live push listener keeps manual checks available with polling paused.
+    snapshot["running"] = true;
+    QVERIFY(window.applySnapshot(snapshot));
+    QVERIFY(checkAcc->isEnabled());
     pubsubPauseBtn->click();
     QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "pubsub_pause");
     snapshot["pubsubPaused"] = true;
     QVERIFY(window.applySnapshot(snapshot));
     QCOMPARE(pubsubPauseBtn->text(), QStringLiteral("Resume Pub/Sub"));
+    QVERIFY(!checkAcc->isEnabled());
+    snapshot["running"] = false;
     pubsubPauseBtn->click();
     QCOMPARE(commands.last().first().toJsonObject().value("action").toString(), "pubsub_resume");
     snapshot["pubsubPaused"] = false;

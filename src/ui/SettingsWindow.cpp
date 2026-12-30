@@ -57,6 +57,15 @@ constexpr int kWindowRadius = 12;
 constexpr int kEdgeThickness = 6;
 constexpr int kCornerSize = 12;
 
+bool monitoringPaused(const QJsonObject &snapshot)
+{
+    // Older daemons used a single flag for all monitoring.
+    if (!snapshot.contains("pollingPaused"))
+        return snapshot.value("paused").toBool();
+    return snapshot.value("pollingPaused").toBool()
+        && (snapshot.value("pubsubPaused").toBool() || !snapshot.value("running").toBool());
+}
+
 class ResizeGrip final : public QWidget
 {
 public:
@@ -1609,7 +1618,7 @@ void SettingsWindow::refreshStatus()
     if (m_monitoringState) {
         QString monText = QStringLiteral("Idle");
         QRgb monColor = SettingsStyle::muted;
-        if (paused) {
+        if (monitoringPaused(m_snapshot)) {
             monText = QStringLiteral("Paused");
             monColor = SettingsStyle::danger;
         } else if (suspended) {
@@ -1618,7 +1627,7 @@ void SettingsWindow::refreshStatus()
             monText = QStringLiteral("Checking…");
             monColor = SettingsStyle::accent;
         } else if (running) {
-            monText = QStringLiteral("Active");
+            monText = paused ? QStringLiteral("Push only") : QStringLiteral("Active");
             monColor = SettingsStyle::accent;
         }
         m_monitoringState->setText(monText);
@@ -1643,7 +1652,7 @@ void SettingsWindow::refreshStatus()
         m_nextCheck->setText(QStringLiteral("Not scheduled"));
 
     m_checkNow->setText(checking ? QStringLiteral("Checking…") : QStringLiteral("Check now"));
-    m_checkNow->setEnabled(running && !checking && !(paused && pubsubPaused) && !suspended && online);
+    m_checkNow->setEnabled(running && !checking && !monitoringPaused(m_snapshot) && !suspended && online);
 
     setTextColor(m_lastError, lastError.isEmpty() ? SettingsStyle::muted : SettingsStyle::danger);
     m_lastError->setText(lastError.isEmpty() ? QStringLiteral("None") : lastError.left(500));
@@ -1667,7 +1676,7 @@ void SettingsWindow::updateAccountButtons()
                                                         : QStringLiteral("Disable"));
     }
     if (m_checkAccount) {
-        const bool paused = m_snapshot.value(QStringLiteral("paused")).toBool();
+        const bool paused = monitoringPaused(m_snapshot);
         const bool online = m_snapshot.value(QStringLiteral("online")).toBool(true);
         const bool suspended = m_snapshot.value(QStringLiteral("suspended")).toBool();
         m_checkAccount->setEnabled(hasSelection && acc->enabled && !paused && online

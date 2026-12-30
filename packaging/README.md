@@ -16,6 +16,8 @@ appstreamcli validate --no-net data/io.github.kodejeet.khat.metainfo.xml
 ./packaging/deb/build-deb.sh --out-dir dist
 ```
 
+Install `dpkg-dev` for automatic library version checks. The Debian package uses epoch 1 so 0.1.5 upgrades the older 0.1.32 package.
+
 Supports both legacy (`v0.1.32`: `khat` + `khat-settings`) and modular
 (`khatd` + `khat` + `khat-settings`) trees. Install with:
 
@@ -36,18 +38,15 @@ NetworkManager Qt6 plugins.
 ## Flatpak / Flathub
 
 Manifest: [`packaging/flatpak/io.github.kodejeet.khat.yml`](flatpak/io.github.kodejeet.khat.yml)
-(pinned to the `v0.1.32` release archive on `org.kde.Platform//6.11`).
+(built from this checkout on `org.kde.Platform//6.11`).
 
 ```sh
 flatpak install --system -y flathub org.kde.Platform//6.11 org.kde.Sdk//6.11
-./packaging/flatpak/build-flatpak.sh --out-dir dist --version 0.1.32
-flatpak install --user ./dist/io.github.kodejeet.khat-0.1.32-x86_64.flatpak
+./packaging/flatpak/build-flatpak.sh --out-dir dist
+flatpak install --user ./dist/io.github.kodejeet.khat-0.1.5-x86_64.flatpak
 ```
 
-When opening the submission PR against `flathub/flathub`, copy
-`data/io.github.kodejeet.khat.metainfo.xml` into the same directory as
-`io.github.kodejeet.khat.yml` and update its `path:` line to
-`io.github.kodejeet.khat.metainfo.xml`.
+For Flathub submission, replace the local sources with the matching release archive and its verified SHA-256 digest.
 
 ## Snap / Snap Store
 
@@ -62,8 +61,8 @@ snapcraft login
 snapcraft upload --release=edge khat_<version>_amd64.snap
 ```
 
-The `v0.1.32` standalone `.snap` asset attached to the GitHub Release bundles
-the compiled `v0.1.32` binaries and Qt 6 runtime libraries on `base: core26`.
+The `v0.1.5` standalone `.snap` asset attached to the GitHub Release bundles
+the compiled `v0.1.5` binaries and Qt 6 runtime libraries on `base: core26`.
 Install a local `.snap` with:
 
 ```sh

@@ -374,7 +374,7 @@ Check, in order:
    (`org.freedesktop.Notifications`).
 5. Do Not Disturb or a busy presence is active.
 
-The app uses normal urgency and does not bypass Do Not Disturb. See
+Normal alerts respect Do Not Disturb. Priority alerts are opt-in. See
 [Notifications and Do Not Disturb](notifications-and-dnd.md). Notification
 failures leave polling active. Definite local failures may be retried after
 2 and 10 seconds while the daemon is running. A timeout may mean the
@@ -436,8 +436,8 @@ application's runtime files.
   state. The settings window is not required for shutdown.
 - **Do Not Disturb:** GNOME 50.1 combines the global `show-banners` setting with
   the per-application setting, so a per-app preference cannot override global
-  DND. The app deliberately uses normal urgency and never changes GNOME
-  settings. Critical urgency is not used merely to bypass DND.
+  DND. Use **Notifications → Priority alerts** for critical banners. Khat
+  leaves GNOME settings and notification history under desktop control.
 
 ## Try different profiles from a checkout
 
